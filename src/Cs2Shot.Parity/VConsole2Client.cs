@@ -49,7 +49,7 @@ public sealed class VConsole2Client : IDisposable
     {
         SendCommand("sv_cheats 1");
         SendCommand("noclip");
-        SendCommand($"setpos_exact {x:F4} {y:F4} {z:F4}; setang_exact {pitch:F4} {yaw:F4} {roll:F4}");
+        SendCommand(FormattableString.Invariant($"setpos_exact {x:F4} {y:F4} {z:F4}; setang_exact {pitch:F4} {yaw:F4} {roll:F4}"));
     }
 
     public void Dispose()

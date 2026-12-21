@@ -43,7 +43,7 @@ public static class CrosshairRenderer
         var thickness = Math.Max(1, (int)MathF.Round(config.Thickness * scale));
         var length = Math.Max(0, (int)MathF.Round(config.Size * 2.0f * scale));
         var gap = Math.Max(0, (int)MathF.Round(config.Gap * scale));
-        var outline = config.DrawOutline ? Math.Max(1, (int)MathF.Round(config.OutlineThickness)) : 0;
+        var outline = config.DrawOutline ? Math.Max(0f, config.OutlineThickness) : 0f;
 
         // Symmetric center box [x0, x0 + thickness) x [y0, y0 + thickness)
         var halfThick = thickness / 2;
@@ -129,7 +129,8 @@ public static class CrosshairRenderer
         var minorHalfTick = Math.Max(3, (int)MathF.Round(height * 0.006f));
         var labelSize = Math.Max(10f, height * 0.016f);
 
-        using var font = new SKFont(SKTypeface.FromFamilyName("Consolas", SKFontStyle.Bold) ?? SKTypeface.Default, labelSize);
+        using var typeface = SKTypeface.FromFamilyName("Consolas", SKFontStyle.Bold);
+        using var font = new SKFont(typeface ?? SKTypeface.Default, labelSize);
         using var labelPaint = new SKPaint { Color = lineColor, IsAntialias = true };
         using var shadowPaint = new SKPaint { Color = new SKColor(0, 0, 0, 140), IsAntialias = true };
 
@@ -196,13 +197,13 @@ public static class CrosshairRenderer
     private static void DrawTwoPass(
         SKCanvas canvas,
         List<SKRectI> rects,
-        int outline,
+        float outline,
         SKColor fillColor,
         SKColor outlineColor)
     {
         if (outline > 0)
         {
-            using var outlinePaint = new SKPaint { Color = outlineColor, IsAntialias = false, Style = SKPaintStyle.Fill };
+            using var outlinePaint = new SKPaint { Color = outlineColor, IsAntialias = outline % 1 != 0, Style = SKPaintStyle.Fill };
             foreach (var r in rects)
             {
                 canvas.DrawRect(r.Left - outline, r.Top - outline, r.Width + outline * 2, r.Height + outline * 2, outlinePaint);

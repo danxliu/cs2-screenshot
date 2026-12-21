@@ -44,11 +44,11 @@ public static class HudOverlay
             : $"{snapshot.MapName}  |  {snapshot.Viewmodel.Item}";
 
         var pos = snapshot.Camera.Position;
-        var coords = $"pos {pos.X:F1} {pos.Y:F1} {pos.Z:F1}  |  ang {snapshot.Camera.Pitch:F2} {snapshot.Camera.Yaw:F2} {snapshot.Camera.Roll:F2}";
+        var coords = FormattableString.Invariant($"pos {pos.X:F1} {pos.Y:F1} {pos.Z:F1}  |  ang {snapshot.Camera.Pitch:F2} {snapshot.Camera.Yaw:F2} {snapshot.Camera.Roll:F2}");
 
         var boxW = Math.Max(font.MeasureText(title), smallFont.MeasureText(coords)) + 28.0f * scale;
         var boxH = 56.0f * scale;
-        var topRect = new SKRoundRect(new SKRect(pad, pad, pad + boxW, pad + boxH), 8.0f * scale);
+        using var topRect = new SKRoundRect(new SKRect(pad, pad, pad + boxW, pad + boxH), 8.0f * scale);
         canvas.DrawRoundRect(topRect, bgPaint);
         canvas.DrawText(title, pad + 14.0f * scale, pad + 24.0f * scale, SKTextAlign.Left, font, textPaint);
         canvas.DrawText(coords, pad + 14.0f * scale, pad + 44.0f * scale, SKTextAlign.Left, smallFont, mutedPaint);
@@ -61,7 +61,7 @@ public static class HudOverlay
             var status = hpText + armorText;
             var statusW = font.MeasureText(status) + 28.0f * scale;
             var statusH = 38.0f * scale;
-            var bottomRect = new SKRoundRect(new SKRect(pad, height - pad - statusH, pad + statusW, height - pad), 8.0f * scale);
+            using var bottomRect = new SKRoundRect(new SKRect(pad, height - pad - statusH, pad + statusW, height - pad), 8.0f * scale);
             canvas.DrawRoundRect(bottomRect, bgPaint);
             canvas.DrawText(status, pad + 14.0f * scale, height - pad - 13.0f * scale, SKTextAlign.Left, font, textPaint);
         }
@@ -74,7 +74,7 @@ public static class HudOverlay
                 : $"{snapshot.AmmoInClip.Value}";
             var ammoW = font.MeasureText(ammoText) + 28.0f * scale;
             var ammoH = 38.0f * scale;
-            var rect = new SKRoundRect(
+            using var rect = new SKRoundRect(
                 new SKRect(width - pad - ammoW, height - pad - ammoH, width - pad, height - pad),
                 8.0f * scale);
             canvas.DrawRoundRect(rect, bgPaint);
