@@ -35,6 +35,7 @@ public sealed class DefaultWeaponAppearanceProvider : IWeaponAppearanceProvider
         ["weapon_usp_silencer"] = "weapons/models/usp_silencer/weapon_pist_usp_silencer.vmdl_c",
         ["weapon_glock"] = "weapons/models/glock18/weapon_pist_glock18.vmdl_c",
         ["weapon_p250"] = "weapons/models/p250/weapon_pist_p250.vmdl_c",
+        ["weapon_hkp2000"] = "weapons/models/hkp2000/weapon_pist_hkp2000.vmdl_c",
         ["weapon_fiveseven"] = "weapons/models/fiveseven/weapon_pist_fiveseven.vmdl_c",
         ["weapon_tec9"] = "weapons/models/tec9/weapon_pist_tec9.vmdl_c",
         ["weapon_mp9"] = "weapons/models/mp9/weapon_smg_mp9.vmdl_c",

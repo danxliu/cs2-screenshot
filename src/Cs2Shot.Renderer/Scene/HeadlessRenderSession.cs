@@ -51,6 +51,7 @@ public sealed class HeadlessRenderSession : IDisposable
 {
     private readonly IGlContext _gl;
     private readonly IWeaponAppearanceProvider _appearanceProvider;
+    private readonly IWorldPlayerAppearanceProvider _worldAppearanceProvider;
     private GraphicsDevice? _graphicsDevice;
     private GraphicsContext? _graphicsContext;
     private Package? _mapPackage;
@@ -66,6 +67,7 @@ public sealed class HeadlessRenderSession : IDisposable
     private TextRenderer? _textRenderer;
     private ModelSceneNode? _vmArmsNode;
     private ModelSceneNode? _vmWeaponNode;
+    private WorldPlayerScene? _worldPlayers;
     private readonly Dictionary<(int Buffer, nint Start, int Count, int Size), int> _mirroredIndices = [];
     private string? _loadedVmKey;
     private string? _loadedKey;
@@ -83,6 +85,7 @@ public sealed class HeadlessRenderSession : IDisposable
     {
         _gl = GlContextFactory.CreateHeadless();
         _appearanceProvider = appearanceProvider ?? new DefaultWeaponAppearanceProvider();
+        _worldAppearanceProvider = new DefaultWorldPlayerAppearanceProvider();
         _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
         _graphicsDevice = GraphicsDevice.Create();
         _graphicsContext = _graphicsDevice.CreateContext();
@@ -177,6 +180,7 @@ public sealed class HeadlessRenderSession : IDisposable
 
         _scene = _renderer.Scene;
         _entitySystem = _renderer.EntitySystem;
+        _worldPlayers = new WorldPlayerScene(_scene);
 
         var mapPath = $"maps/{source.MapName}.vmap_c";
         var worldLoader = WorldLoader.LoadMap(mapPath, _scene, _entitySystem);
@@ -230,15 +234,6 @@ public sealed class HeadlessRenderSession : IDisposable
         _gl.MakeCurrent();
 
         var warnings = new List<string>();
-        if (layers.ShowPlayers)
-        {
-            warnings.Add("--show-players is reserved for v1.1 and currently produces no world player models.");
-        }
-        if (layers.ShowUtility)
-        {
-            warnings.Add("--show-utility is reserved for v1.1 and currently produces no active utility proxies.");
-        }
-
         var sw = Stopwatch.StartNew();
 
         // Configure renderer quality settings (keep VRF defaults for speed + fidelity)
@@ -278,6 +273,15 @@ public sealed class HeadlessRenderSession : IDisposable
         else
         {
             RemoveViewmodelNodes();
+        }
+
+        if (layers.ShowPlayers)
+        {
+            SyncWorldPlayers(snapshot.OtherPlayers, warnings);
+        }
+        else
+        {
+            _worldPlayers?.RemoveMissing(new HashSet<int>());
         }
 
         // Prepare HDR+D32FS8 MainFramebuffer (exact format expected by VRF's Postprocess & Reverse-Z depth).
@@ -422,6 +426,54 @@ public sealed class HeadlessRenderSession : IDisposable
             renderer.Scenes.Any(s => s.WorldGroup == group));
         return new SkyboxDiagnostics(name == null ? null : name + ".vmap_c", loaded, camera, volume,
             renderer.Scenes.Count, renderer.Settings.ShowSkybox && hasView);
+    }
+
+    private void SyncWorldPlayers(IReadOnlyList<PlayerSnapshot> players, List<string> warnings)
+    {
+        if (_worldPlayers is null)
+        {
+            return;
+        }
+
+        var activeIds = new HashSet<int>();
+        foreach (var player in players)
+        {
+            activeIds.Add(player.ControllerEntityId);
+            var appearance = _worldAppearanceProvider.Resolve(player);
+            warnings.AddRange(appearance.Warnings);
+
+            string? weaponPath = null;
+            if (!string.Equals(player.ActiveWeapon, "none", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    weaponPath = _appearanceProvider.Resolve(new ViewmodelSpec
+                    {
+                        Item = player.ActiveWeapon,
+                        Team = player.Team
+                    }).WeaponModelPath;
+                }
+                catch (NotSupportedException ex)
+                {
+                    warnings.Add($"World weapon '{player.ActiveWeapon}' for '{player.Name}' was not resolved: {ex.Message}");
+                }
+            }
+
+            var yaw = player.BodyOrientation.Y * (MathF.PI / 180.0f);
+            var transform = Matrix4x4.CreateFromAxisAngle(Vector3.UnitZ, yaw)
+                            * Matrix4x4.CreateTranslation(player.Position);
+            try
+            {
+                _worldPlayers.Upsert(player.ControllerEntityId, appearance.CharacterModelPath, transform, weaponPath);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or FileNotFoundException)
+            {
+                warnings.Add($"World player '{player.Name}' could not be loaded: {ex.Message}");
+                _worldPlayers.Remove(player.ControllerEntityId);
+            }
+        }
+
+        _worldPlayers.RemoveMissing(activeIds);
     }
 
     private void EnsureViewmodelNodes(ResolvedWeaponAppearance resolved, bool leftHand, List<string> warnings)
@@ -640,6 +692,8 @@ public sealed class HeadlessRenderSession : IDisposable
         _mainFramebuffer = null;
 
         _textRenderer = null;
+        _worldPlayers?.Dispose();
+        _worldPlayers = null;
         _scene = null; // owned & disposed by _renderer
         _entitySystem = null;
 

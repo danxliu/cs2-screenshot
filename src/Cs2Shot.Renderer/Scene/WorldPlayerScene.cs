@@ -1,0 +1,196 @@
+using System.Numerics;
+using ValveResourceFormat;
+using ValveResourceFormat.Renderer;
+using ValveResourceFormat.Renderer.Entities;
+using ValveResourceFormat.Renderer.SceneNodes;
+using ValveResourceFormat.ResourceTypes;
+
+namespace Cs2Shot.Renderer.Scene;
+
+/// <summary>
+/// Manages world-space player model nodes in a VRF scene.
+/// </summary>
+public sealed class WorldPlayerScene : IDisposable
+{
+    private readonly ValveResourceFormat.Renderer.Scene _scene;
+    private readonly Dictionary<int, PlayerNodes> _players = [];
+    private bool _disposed;
+
+    /// <summary>
+    /// Creates a player scene manager for <paramref name="scene"/>.
+    /// </summary>
+    /// <param name="scene">The scene that owns the player model nodes.</param>
+    public WorldPlayerScene(ValveResourceFormat.Renderer.Scene scene)
+    {
+        _scene = scene ?? throw new ArgumentNullException(nameof(scene));
+    }
+
+    /// <summary>
+    /// Gets the number of players currently managed by this instance.
+    /// </summary>
+    public int Count => _players.Count;
+
+    /// <summary>
+    /// Adds a player or updates its transform and model paths.
+    /// </summary>
+    /// <param name="playerEntityId">The player's entity identifier.</param>
+    /// <param name="modelPath">The character model resource path.</param>
+    /// <param name="transform">The character's world transform in VRF matrix conventions.</param>
+    /// <param name="weaponModelPath">An optional weapon model resource path.</param>
+    /// <param name="visible">Whether the player models should be rendered.</param>
+    public void Upsert(
+        int playerEntityId,
+        string modelPath,
+        Matrix4x4 transform,
+        string? weaponModelPath = null,
+        bool visible = true)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(modelPath);
+        var effectiveWeaponModelPath = string.IsNullOrWhiteSpace(weaponModelPath) ? null : weaponModelPath;
+
+        if (_players.TryGetValue(playerEntityId, out var current)
+            && PathsMatch(current.ModelPath, modelPath)
+            && PathsMatch(current.WeaponModelPath, effectiveWeaponModelPath))
+        {
+            current.Character.Transform = transform;
+            current.Character.Visible = visible;
+            if (current.Weapon is not null)
+            {
+                current.Weapon.Visible = visible;
+            }
+
+            return;
+        }
+
+        var character = CreateModelNode(modelPath, transform, visible);
+        ModelSceneNode? weapon = null;
+
+        if (effectiveWeaponModelPath is not null)
+        {
+            try
+            {
+                weapon = CreateModelNode(effectiveWeaponModelPath, transform, visible);
+                weapon.SetParent(character, "weapon_hand_R", Matrix4x4.Identity);
+            }
+            catch
+            {
+                weapon = null;
+            }
+        }
+
+        try
+        {
+            _scene.Add(character, dynamic: true);
+            if (weapon is not null)
+            {
+                _scene.Add(weapon, dynamic: true);
+            }
+        }
+        catch
+        {
+            if (weapon is not null)
+            {
+                _scene.Remove(weapon, dynamic: true);
+                weapon.Delete();
+            }
+
+            _scene.Remove(character, dynamic: true);
+            character.Delete();
+            throw;
+        }
+
+        if (current is not null)
+        {
+            RemoveNodes(current);
+        }
+
+        _players[playerEntityId] = new PlayerNodes(modelPath, effectiveWeaponModelPath, character, weapon);
+    }
+
+    /// <summary>Removes managed players whose entity identifiers are not in <paramref name="activeEntityIds"/>.</summary>
+    public void RemoveMissing(ISet<int> activeEntityIds)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        foreach (var entityId in _players.Keys.Where(id => !activeEntityIds.Contains(id)).ToArray())
+        {
+            Remove(entityId);
+        }
+    }
+
+    /// <summary>
+    /// Removes the player with the given entity identifier, if present.
+    /// </summary>
+    /// <param name="playerEntityId">The player's entity identifier.</param>
+    /// <returns><see langword="true"/> when a player was removed.</returns>
+    public bool Remove(int playerEntityId)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        if (!_players.Remove(playerEntityId, out var player))
+        {
+            return false;
+        }
+
+        RemoveNodes(player);
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        foreach (var player in _players.Values)
+        {
+            RemoveNodes(player);
+        }
+
+        _players.Clear();
+    }
+
+    private ModelSceneNode CreateModelNode(string modelPath, Matrix4x4 transform, bool visible)
+    {
+        var resourcePath = StripCompiledSuffix(modelPath);
+        if (_scene.RendererContext.FileLoader.LoadFileCompiled(resourcePath)?.DataBlock is not Model model)
+        {
+            throw new InvalidOperationException($"Could not load player model '{modelPath}'.");
+        }
+
+        return new ModelSceneNode(_scene, model, isWorldPreview: true)
+        {
+            Transform = transform,
+            Visible = visible,
+            Flags = ObjectTypeFlags.None,
+            RenderPasses = CustomRenderPasses.Default,
+        };
+    }
+
+    private void RemoveNodes(PlayerNodes player)
+    {
+        if (player.Weapon is not null)
+        {
+            _scene.Remove(player.Weapon, dynamic: true);
+            player.Weapon.Delete();
+        }
+
+        _scene.Remove(player.Character, dynamic: true);
+        player.Character.Delete();
+    }
+
+    private static string StripCompiledSuffix(string path) =>
+        path.EndsWith("_c", StringComparison.OrdinalIgnoreCase) ? path[..^2] : path;
+
+    private static bool PathsMatch(string? left, string? right) =>
+        string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+
+    private sealed record PlayerNodes(
+        string ModelPath,
+        string? WeaponModelPath,
+        ModelSceneNode Character,
+        ModelSceneNode? Weapon);
+}
