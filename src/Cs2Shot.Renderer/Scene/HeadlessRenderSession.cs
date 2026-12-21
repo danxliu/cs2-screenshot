@@ -68,6 +68,7 @@ public sealed class HeadlessRenderSession : IDisposable
     private ModelSceneNode? _vmArmsNode;
     private ModelSceneNode? _vmWeaponNode;
     private WorldPlayerScene? _worldPlayers;
+    private UtilityScene? _utilityScene;
     private readonly Dictionary<(int Buffer, nint Start, int Count, int Size), int> _mirroredIndices = [];
     private string? _loadedVmKey;
     private string? _loadedKey;
@@ -181,6 +182,7 @@ public sealed class HeadlessRenderSession : IDisposable
         _scene = _renderer.Scene;
         _entitySystem = _renderer.EntitySystem;
         _worldPlayers = new WorldPlayerScene(_scene);
+        _utilityScene = new UtilityScene(_scene);
 
         var mapPath = $"maps/{source.MapName}.vmap_c";
         var worldLoader = WorldLoader.LoadMap(mapPath, _scene, _entitySystem);
@@ -282,6 +284,15 @@ public sealed class HeadlessRenderSession : IDisposable
         else
         {
             _worldPlayers?.RemoveMissing(new HashSet<int>());
+        }
+
+        if (layers.ShowUtility)
+        {
+            SyncUtility(snapshot.Utility, warnings);
+        }
+        else
+        {
+            _utilityScene?.RemoveMissing(new HashSet<uint>(), new HashSet<uint>());
         }
 
         // Prepare HDR+D32FS8 MainFramebuffer (exact format expected by VRF's Postprocess & Reverse-Z depth).
@@ -426,6 +437,44 @@ public sealed class HeadlessRenderSession : IDisposable
             renderer.Scenes.Any(s => s.WorldGroup == group));
         return new SkyboxDiagnostics(name == null ? null : name + ".vmap_c", loaded, camera, volume,
             renderer.Scenes.Count, renderer.Settings.ShowSkybox && hasView);
+    }
+
+    private void SyncUtility(UtilitySnapshot? utility, List<string> warnings)
+    {
+        if (_utilityScene is null || utility is null)
+        {
+            return;
+        }
+
+        var smokeIds = new HashSet<uint>();
+        foreach (var smoke in utility.Smokes)
+        {
+            smokeIds.Add(smoke.EntityId);
+            try
+            {
+                _utilityScene.Upsert(smoke);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+            {
+                warnings.Add($"Smoke proxy {smoke.EntityId} could not be rendered: {ex.Message}");
+            }
+        }
+
+        var infernoIds = new HashSet<uint>();
+        foreach (var inferno in utility.Infernos)
+        {
+            infernoIds.Add(inferno.EntityId);
+            try
+            {
+                _utilityScene.Upsert(inferno);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+            {
+                warnings.Add($"Inferno proxy {inferno.EntityId} could not be rendered: {ex.Message}");
+            }
+        }
+
+        _utilityScene.RemoveMissing(smokeIds, infernoIds);
     }
 
     private void SyncWorldPlayers(IReadOnlyList<PlayerSnapshot> players, List<string> warnings)
@@ -694,6 +743,8 @@ public sealed class HeadlessRenderSession : IDisposable
         _textRenderer = null;
         _worldPlayers?.Dispose();
         _worldPlayers = null;
+        _utilityScene?.Dispose();
+        _utilityScene = null;
         _scene = null; // owned & disposed by _renderer
         _entitySystem = null;
 
