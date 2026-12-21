@@ -4,6 +4,7 @@ using ValveResourceFormat.Renderer;
 using ValveResourceFormat.Renderer.Entities;
 using ValveResourceFormat.Renderer.SceneNodes;
 using ValveResourceFormat.ResourceTypes;
+using ValveResourceFormat.ResourceTypes.ModelAnimation;
 
 namespace Cs2Shot.Renderer.Scene;
 
@@ -12,6 +13,8 @@ namespace Cs2Shot.Renderer.Scene;
 /// </summary>
 public sealed class WorldPlayerScene : IDisposable
 {
+    private const string RightHandWeaponAttachment = "weapon_hand_R";
+
     private readonly ValveResourceFormat.Renderer.Scene _scene;
     private readonly Dictionary<int, PlayerNodes> _players = [];
     private bool _disposed;
@@ -35,7 +38,7 @@ public sealed class WorldPlayerScene : IDisposable
     /// </summary>
     /// <param name="playerEntityId">The player's entity identifier.</param>
     /// <param name="modelPath">The character model resource path.</param>
-    /// <param name="transform">The character's world transform in VRF matrix conventions.</param>
+    /// <param name="transform">The character's world transform in VRF matrix conventions, with translation at the player's feet/origin.</param>
     /// <param name="weaponModelPath">An optional weapon model resource path.</param>
     /// <param name="visible">Whether the player models should be rendered.</param>
     public void Upsert(
@@ -53,7 +56,7 @@ public sealed class WorldPlayerScene : IDisposable
             && PathsMatch(current.ModelPath, modelPath)
             && PathsMatch(current.WeaponModelPath, effectiveWeaponModelPath))
         {
-            current.Character.Transform = transform;
+            current.Character.Transform = AlignModelFeetToOrigin(transform, current.Character.LocalBoundingBox.Min.Z);
             current.Character.Visible = visible;
             if (current.Weapon is not null)
             {
@@ -64,18 +67,27 @@ public sealed class WorldPlayerScene : IDisposable
         }
 
         var character = CreateModelNode(modelPath, transform, visible);
+        StartEmbeddedAnimation(character);
+        character.Transform = AlignModelFeetToOrigin(transform, character.LocalBoundingBox.Min.Z);
         ModelSceneNode? weapon = null;
 
         if (effectiveWeaponModelPath is not null)
         {
+            ModelSceneNode? candidate = null;
             try
             {
-                weapon = CreateModelNode(effectiveWeaponModelPath, transform, visible);
-                weapon.SetParent(character, "weapon_hand_R", Matrix4x4.Identity);
+                candidate = CreateModelNode(effectiveWeaponModelPath, transform, visible);
+                if (!character.HasAttachmentOrBone(RightHandWeaponAttachment))
+                {
+                    throw new InvalidOperationException($"Player model '{modelPath}' has no right-hand weapon attachment.");
+                }
+
+                character.AttachNode(candidate, RightHandWeaponAttachment);
+                weapon = candidate;
             }
             catch
             {
-                weapon = null;
+                candidate?.Delete();
             }
         }
 
@@ -161,13 +173,39 @@ public sealed class WorldPlayerScene : IDisposable
             throw new InvalidOperationException($"Could not load player model '{modelPath}'.");
         }
 
-        return new ModelSceneNode(_scene, model, isWorldPreview: true)
+        var node = new ModelSceneNode(_scene, model, isWorldPreview: true)
         {
             Transform = transform,
             Visible = visible,
             Flags = ObjectTypeFlags.None,
             RenderPasses = CustomRenderPasses.Default,
         };
+
+        return node;
+    }
+
+    private static void StartEmbeddedAnimation(ModelSceneNode character)
+    {
+        var animations = character.Animations;
+        if (animations.Count == 0)
+        {
+            return;
+        }
+
+        var animation = animations.FirstOrDefault(animation =>
+            animation.Key.Contains("idle", StringComparison.OrdinalIgnoreCase)
+            || animation.Key.Contains("idle_", StringComparison.OrdinalIgnoreCase)
+            || animation.Key.Contains("ref", StringComparison.OrdinalIgnoreCase)
+            || animation.Key.Contains("neutral", StringComparison.OrdinalIgnoreCase)
+            || animation.Key.Contains("run", StringComparison.OrdinalIgnoreCase));
+        if (string.IsNullOrEmpty(animation.Key))
+        {
+            animation = animations.First();
+        }
+
+        character.SetAnimationByName(animation.Key, 0f, true);
+        character.AnimationController.Looping = true;
+        character.AnimationController.IsPaused = false;
     }
 
     private void RemoveNodes(PlayerNodes player)
@@ -180,6 +218,15 @@ public sealed class WorldPlayerScene : IDisposable
 
         _scene.Remove(player.Character, dynamic: true);
         player.Character.Delete();
+    }
+
+    private static Matrix4x4 AlignModelFeetToOrigin(Matrix4x4 transform, float modelMinimumZ)
+    {
+        // VRF's LocalBoundingBox is in model space and Transform places that space in the world.
+        // Player snapshots locate the feet/origin, so lift/lower the model by its own lowest bound.
+        // Modifying only world Z preserves the supplied yaw (and any other rotation components).
+        transform.M43 -= modelMinimumZ;
+        return transform;
     }
 
     private static string StripCompiledSuffix(string path) =>
