@@ -37,7 +37,7 @@ public sealed class RenderSettings : CommandSettings
     public string Stance { get; init; } = "standing";
 
     [CommandOption("--ang <PYR>")]
-    [Description("Camera angles in degrees as 'pitch yaw [roll]'.")]
+    [Description("Camera angles in degrees as 'pitch yaw [[roll]]'.")]
     public string? Ang { get; init; }
 
     [CommandOption("--setpos <CMD>")]
