@@ -249,31 +249,16 @@ public sealed class HeadlessRenderSession : IDisposable
         _renderer.Settings.VolumetricFogEnabled = quality.EnableFog;
         _renderer.ShadowTextureSize = quality.ShadowMapSize;
 
-        // Configure camera (CS2 Z-up coordinate system & FOV convention; SetFromQAngle expects degrees!)
-        var eyePos = Source2CameraMath.ComputeEyePosition(snapshot.Camera);
-        var vFov = Source2CameraMath.EffectiveVerticalFov(snapshot.Camera, snapshot.Viewmodel);
-
         var cam = _renderer.Camera;
-        cam.SetViewportSize(width, height);
-        cam.FieldOfView = vFov;
-        cam.NearPlane = snapshot.Camera.NearPlane;
-        cam.FarPlane = snapshot.Camera.FarPlane;
-        cam.SetLocation(eyePos);
-        cam.SetFromQAngle(new System.Numerics.Vector3(snapshot.Camera.Pitch, snapshot.Camera.Yaw, snapshot.Camera.Roll));
-        cam.RecalculateDirectionVectors();
-        cam.RecalculateMatrices();
-
-        _renderer.ViewmodelCamera.NearPlane = 0.5f;
-        // VRF ComputeViewmodelFov() computes ViewmodelFieldOfView * (FieldOfView / 90f) and assigns it
-        // directly to ViewmodelCamera's vertical FOV. Pass 90f for FieldOfView so the ratio is 1.0,
-        // and convert CS2's 4:3 horizontal viewmodel_fov (54..68) into the exact vertical FOV.
+        ConfigureCamera(cam, snapshot.Camera, snapshot.Viewmodel, width, height);
+        // Both VRF cameras take horizontal degrees at 4:3. Keep the viewmodel independent of world zoom.
         _rendererContext.FieldOfView = 90.0f;
-        _rendererContext.ViewmodelFieldOfView =
-            Source2CameraMath.HorizontalFovAt4By3ToVertical(Math.Clamp(snapshot.Viewmodel.Fov, 54.0f, 68.0f));
+        _rendererContext.ViewmodelFieldOfView = Math.Clamp(snapshot.Viewmodel.Fov, 54.0f, 68.0f);
 
         // Optional CS2 first-person viewmodel pass (agent arms + any weapon/grenade/knife + animation clip)
         string? activeViewmodel = null;
-        if (layers.ShowViewmodel && !string.Equals(snapshot.Viewmodel.Item, "none", StringComparison.OrdinalIgnoreCase))
+        if (layers.ShowViewmodel && !snapshot.Viewmodel.IsScoped
+            && !string.Equals(snapshot.Viewmodel.Item, "none", StringComparison.OrdinalIgnoreCase))
         {
             try
             {
@@ -404,6 +389,19 @@ public sealed class HeadlessRenderSession : IDisposable
             Skybox = skybox,
             Warnings = warnings
         };
+    }
+
+    internal static void ConfigureCamera(Camera cam, CameraSpec pose, ViewmodelSpec vm, int width, int height)
+    {
+        var vertical = Source2CameraMath.EffectiveVerticalFov(pose, vm);
+        cam.FieldOfView = Source2CameraMath.VerticalToHorizontalFov(vertical, 4f / 3f);
+        cam.NearPlane = pose.NearPlane;
+        cam.FarPlane = pose.FarPlane;
+        // SetViewportSize builds the projection from the current FOV and clipping planes.
+        cam.SetViewportSize(width, height);
+        cam.SetLocation(Source2CameraMath.ComputeEyePosition(pose));
+        cam.SetFromQAngle(new Vector3(pose.Pitch, pose.Yaw, pose.Roll));
+        cam.RecalculateMatrices();
     }
 
     private static SkyboxDiagnostics DescribeSkybox(VrfRenderer renderer)

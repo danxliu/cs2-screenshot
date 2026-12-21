@@ -18,9 +18,9 @@ public static class CrosshairRenderer
         CrosshairSpec spec,
         ViewmodelSpec viewmodel)
     {
-        if (viewmodel.IsScopedRifle && viewmodel.ZoomLevel > 0)
+        if (viewmodel.IsScopedRifle)
         {
-            DrawSniperScope(canvas, width, height, spec.ResolveConfig().SniperWidth);
+            if (viewmodel.IsScoped) DrawSniperScope(canvas, width, height, spec.ResolveConfig().SniperWidth);
             return;
         }
 
@@ -221,16 +221,15 @@ public static class CrosshairRenderer
     {
         var cx = width * 0.5f;
         var cy = height * 0.5f;
-        var radius = height * 0.48f;
-
-        using var pathBuilder = new SKPathBuilder();
-        pathBuilder.FillType = SKPathFillType.EvenOdd;
-        pathBuilder.AddRect(new SKRect(0, 0, width, height));
-        pathBuilder.AddCircle(cx, cy, radius);
-        using var maskPath = pathBuilder.Detach();
-
-        using var blackPaint = new SKPaint { Color = SKColors.Black, Style = SKPaintStyle.Fill, IsAntialias = true };
-        canvas.DrawPath(maskPath, blackPaint);
+        // Approximate the stationary CS2 scope: clear center, gradual vignette, then a soft black rim.
+        var radius = height * 0.424f;
+        using var vignette = SKShader.CreateRadialGradient(new SKPoint(cx, cy), radius,
+            new SKColor[] { SKColors.Black.WithAlpha(0), SKColors.Black.WithAlpha(0), SKColors.Black.WithAlpha(15),
+                SKColors.Black.WithAlpha(45), SKColors.Black.WithAlpha(86), SKColors.Black.WithAlpha(119),
+                SKColors.Black.WithAlpha(173), SKColors.Black },
+            [0f, 0.45f, 0.63f, 0.78f, 0.93f, 0.955f, 0.977f, 1f], SKShaderTileMode.Clamp);
+        using var mask = new SKPaint { Shader = vignette };
+        canvas.DrawRect(0, 0, width, height, mask);
 
         var lineWidth = Math.Max(1, sniperWidth);
         using var linePaint = new SKPaint { Color = SKColors.Black, StrokeWidth = lineWidth, IsAntialias = false };

@@ -55,13 +55,13 @@ public static partial class Source2CameraMath
             return camera.VerticalFov.Value;
         }
 
-        if (viewmodel.IsScopedRifle && viewmodel.ZoomLevel > 0)
+        if (viewmodel.IsScoped)
         {
             var scopedHoriz43 = viewmodel.ZoomLevel switch
             {
-                1 => viewmodel.Item.Equals("weapon_awp", StringComparison.OrdinalIgnoreCase) ? 40.0f : 40.0f,
-                2 => viewmodel.Item.Equals("weapon_awp", StringComparison.OrdinalIgnoreCase) ? 10.0f : 15.0f,
-                _ => DefaultHorizontalFovAt4By3
+                1 => 40f,
+                2 => viewmodel.WeaponName.Equals("awp", StringComparison.OrdinalIgnoreCase) ? 10f : 15f,
+                _ => throw new ArgumentOutOfRangeException(nameof(viewmodel.ZoomLevel), "Expected sniper zoom level 0, 1 or 2.")
             };
             return HorizontalFovAt4By3ToVertical(scopedHoriz43);
         }

@@ -1,5 +1,6 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <InternalsVisibleTo Include="Cs2Shot.Tests" />
     <ProjectReference Include="..\Cs2Shot.Core\Cs2Shot.Core.csproj" />
   </ItemGroup>
   <ItemGroup>

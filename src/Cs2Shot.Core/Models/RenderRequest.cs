@@ -87,11 +87,16 @@ public sealed record ViewmodelSpec
         || Item.Contains("incgrenade", StringComparison.OrdinalIgnoreCase)
         || Item.Contains("decoy", StringComparison.OrdinalIgnoreCase);
 
+    internal string WeaponName => Item.StartsWith("weapon_", StringComparison.OrdinalIgnoreCase) ? Item[7..] : Item;
+
     public bool IsScopedRifle =>
-        Item.Equals("weapon_awp", StringComparison.OrdinalIgnoreCase)
-        || Item.Equals("weapon_ssg08", StringComparison.OrdinalIgnoreCase)
-        || Item.Equals("weapon_scar20", StringComparison.OrdinalIgnoreCase)
-        || Item.Equals("weapon_g3sg1", StringComparison.OrdinalIgnoreCase);
+        WeaponName.Equals("awp", StringComparison.OrdinalIgnoreCase)
+        || WeaponName.Equals("ssg08", StringComparison.OrdinalIgnoreCase)
+        || WeaponName.Equals("scar20", StringComparison.OrdinalIgnoreCase)
+        || WeaponName.Equals("g3sg1", StringComparison.OrdinalIgnoreCase);
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsScoped => IsScopedRifle && ZoomLevel > 0;
 }
 
 public sealed record LayerToggles
