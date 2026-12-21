@@ -54,27 +54,31 @@ public sealed class RenderSettings : CommandSettings
 
     [CommandOption("--team <TEAM>")]
     [Description("Viewmodel team side: 'ct' or 't'.")]
-    public string Team { get; init; } = "t";
+    public string? Team { get; init; }
 
     [CommandOption("--viewmodel-fov <DEG>")]
     [Description("First-person viewmodel FOV (54..68, default 60).")]
-    public float ViewmodelFov { get; init; } = 60.0f;
+    public float? ViewmodelFov { get; init; }
 
     [CommandOption("--viewmodel-offset <XYZ>")]
     [Description("Viewmodel offset 'x y z' (default '1 1 -1').")]
-    public string ViewmodelOffset { get; init; } = "1 1 -1";
+    public string? ViewmodelOffset { get; init; }
 
     [CommandOption("--viewmodel-state <STATE>")]
     [Description("Viewmodel pose/state: idle, draw, inspect, pullpin.")]
-    public string ViewmodelState { get; init; } = "idle";
+    public string? ViewmodelState { get; init; }
 
     [CommandOption("--left-hand")]
     [Description("Mirror viewmodel to left hand.")]
     public bool LeftHand { get; init; }
 
+    [CommandOption("--right-hand")]
+    [Description("Force a right-handed viewmodel even in a left-handed demo.")]
+    public bool RightHand { get; init; }
+
     [CommandOption("--zoom <LEVEL>")]
     [Description("Sniper zoom level: 0 (hipfire), 1 (first scope), 2 (second scope).")]
-    public int Zoom { get; init; }
+    public int? Zoom { get; init; }
 
     [CommandOption("--crosshair <CODE>")]
     [Description("Current CS2 crosshair share code (CS... format).")]
@@ -137,7 +141,7 @@ public sealed class RenderSettings : CommandSettings
     public float? RoundTime { get; init; }
 
     [CommandOption("--player <PLAYER>")]
-    [Description("Player name, SteamID64, or slot when rendering from a demo.")]
+    [Description("Player name, SteamID64, or zero-based slot when rendering from a demo.")]
     public string? Player { get; init; }
 
     [CommandOption("--size <WxH>")]
@@ -194,20 +198,6 @@ public sealed class RenderCommand : AsyncCommand<RenderSettings>
                 Player = settings.Player
             }, cancellationToken);
 
-            // Allow CLI overrides on top of demo snapshot
-            if (!string.IsNullOrWhiteSpace(settings.Item))
-            {
-                snapshot = snapshot with
-                {
-                    Viewmodel = snapshot.Viewmodel with
-                    {
-                        Item = settings.Item,
-                        Fov = settings.ViewmodelFov,
-                        LeftHand = settings.LeftHand,
-                        State = ParseViewmodelState(settings.ViewmodelState)
-                    }
-                };
-            }
             if (settings.Fov.HasValue)
             {
                 snapshot = snapshot with { Camera = snapshot.Camera with { VerticalFov = settings.Fov } };
@@ -221,10 +211,6 @@ public sealed class RenderCommand : AsyncCommand<RenderSettings>
             }
 
             var (pos, pitch, yaw, roll, origin) = ResolvePose(settings);
-            var vmOffset = Source2CameraMath.TryParseVector3(settings.ViewmodelOffset, out var o)
-                ? o
-                : new Vector3(1, 1, -1);
-
             snapshot = new RenderStateSnapshot
             {
                 MapName = settings.Map,
@@ -240,23 +226,13 @@ public sealed class RenderCommand : AsyncCommand<RenderSettings>
                     Roll = roll,
                     VerticalFov = settings.Fov
                 },
-                Viewmodel = new ViewmodelSpec
-                {
-                    Item = settings.Item ?? "none",
-                    Fov = settings.ViewmodelFov,
-                    OffsetX = vmOffset.X,
-                    OffsetY = vmOffset.Y,
-                    OffsetZ = vmOffset.Z,
-                    LeftHand = settings.LeftHand,
-                    State = ParseViewmodelState(settings.ViewmodelState),
-                    Team = settings.Team.Equals("ct", StringComparison.OrdinalIgnoreCase) ? TeamSide.Ct : TeamSide.T,
-                    ZoomLevel = settings.Zoom
-                }
+                Viewmodel = new ViewmodelSpec()
             };
         }
 
         var mapToLoad = !string.IsNullOrWhiteSpace(settings.Map) ? settings.Map : snapshot.MapName;
         var source = Cs2AssetResolver.Resolve(mapToLoad, settings.AssetsPath);
+        snapshot = snapshot with { MapName = source.MapName, Viewmodel = ResolveViewmodel(settings, snapshot.Viewmodel) };
 
         var crosshair = new CrosshairSpec
         {
@@ -300,7 +276,7 @@ public sealed class RenderCommand : AsyncCommand<RenderSettings>
         }
 
         Console.WriteLine(
-            $"Saved {Path.GetFullPath(settings.Out)} ({width}x{height}, {format}) | map={source.MapName} pos=({snapshot.Camera.Position.X:F1},{snapshot.Camera.Position.Y:F1},{snapshot.Camera.Position.Z:F1}) ang=({snapshot.Camera.Pitch:F1},{snapshot.Camera.Yaw:F1},{snapshot.Camera.Roll:F1}) vm={frame.ActiveViewmodelPath ?? "none"} load={frame.MapLoadTimeMs:F0}ms render={frame.RenderTimeMs:F1}ms");
+            FormattableString.Invariant($"Saved {Path.GetFullPath(settings.Out)} ({width}x{height}, {format}) | map={source.MapName} pos=({snapshot.Camera.Position.X:F1},{snapshot.Camera.Position.Y:F1},{snapshot.Camera.Position.Z:F1}) ang=({snapshot.Camera.Pitch:F1},{snapshot.Camera.Yaw:F1},{snapshot.Camera.Roll:F1}) vm={frame.ActiveViewmodelPath ?? "none"} load={frame.MapLoadTimeMs:F0}ms render={frame.RenderTimeMs:F1}ms"));
 
         return 0;
     }
@@ -397,15 +373,47 @@ public sealed class RenderCommand : AsyncCommand<RenderSettings>
         _ => ViewmodelActionState.Idle
     };
 
-    private static (Vector3 Pos, float Pitch, float Yaw, float Roll, PositionOrigin Origin) ResolvePose(RenderSettings settings)
+    internal static ViewmodelSpec ResolveViewmodel(RenderSettings settings, ViewmodelSpec original)
+    {
+        if (settings.LeftHand && settings.RightHand)
+            throw new FormatException("Choose only one of --left-hand and --right-hand.");
+
+        Vector3? offset = null;
+        if (settings.ViewmodelOffset is { } text)
+        {
+            if (!Source2CameraMath.TryParseVector3(text, out var parsed))
+                throw new FormatException("Expected --viewmodel-offset 'x y z'.");
+            offset = parsed;
+        }
+
+        var overrides = new ViewmodelOverrides
+        {
+            Item = settings.Item,
+            Team = settings.Team?.ToLowerInvariant() switch
+            {
+                null => null, "ct" => TeamSide.Ct, "t" => TeamSide.T,
+                _ => throw new FormatException("Expected --team ct or t.")
+            },
+            Fov = settings.ViewmodelFov,
+            OffsetX = offset?.X,
+            OffsetY = offset?.Y,
+            OffsetZ = offset?.Z,
+            LeftHand = settings.LeftHand || settings.RightHand ? settings.LeftHand : null,
+            State = settings.ViewmodelState is { } state ? ParseViewmodelState(state) : null,
+            ZoomLevel = settings.Zoom
+        };
+        return overrides.ApplyTo(original);
+    }
+
+    internal static (Vector3 Pos, float Pitch, float Yaw, float Roll, PositionOrigin Origin) ResolvePose(RenderSettings settings)
     {
         if (!string.IsNullOrWhiteSpace(settings.SetPos))
         {
-            if (!Source2CameraMath.TryParseSetPosCommand(settings.SetPos, out var sp, out var p, out var y, out var r, out var isExact))
+            if (!Source2CameraMath.TryParseSetPosCommand(settings.SetPos, out var sp, out var p, out var y, out var r, out _))
             {
                 throw new FormatException($"Could not parse --setpos string '{settings.SetPos}'.");
             }
-            return (sp, p, y, r, isExact ? PositionOrigin.Eye : PositionOrigin.Feet);
+            return (sp, p, y, r, PositionOrigin.Feet);
         }
 
         if (string.IsNullOrWhiteSpace(settings.Pos) || !Source2CameraMath.TryParseVector3(settings.Pos, out var pos))

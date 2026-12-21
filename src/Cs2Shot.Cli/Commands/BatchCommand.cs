@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Text.Json;
 using Cs2Shot.Core.Assets;
 using Cs2Shot.Core.Models;
+using Cs2Shot.Demo;
 using Cs2Shot.Renderer.Scene;
 using Spectre.Console.Cli;
 
@@ -26,7 +27,7 @@ public sealed class BatchSettings : CommandSettings
     public bool Benchmark { get; init; }
 }
 
-public sealed class BatchCommand : Command<BatchSettings>
+public sealed class BatchCommand : AsyncCommand<BatchSettings>
 {
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -35,22 +36,46 @@ public sealed class BatchCommand : Command<BatchSettings>
         Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() }
     };
 
-    public override int Execute(CommandContext context, BatchSettings settings, CancellationToken cancellationToken)
+    private sealed record DemoFields(ViewmodelOverrides? Viewmodel);
+
+    internal static async Task<(RenderRequest Request, RenderStateSnapshot Snapshot)> PrepareAsync(
+        string line, IDemoStateProvider provider, CancellationToken ct)
+    {
+        var req = JsonSerializer.Deserialize<RenderRequest>(line, JsonOpts)
+                  ?? throw new FormatException("Invalid batch request.");
+        if (req.Demo is { } demo)
+        {
+            var snapshot = await provider.ExtractSnapshotAsync(demo, ct);
+            // ViewmodelSpec has non-null defaults; only apply fields actually supplied in JSON.
+            var overrides = JsonSerializer.Deserialize<DemoFields>(line, JsonOpts)?.Viewmodel;
+            return (req, snapshot with
+            {
+                MapName = string.IsNullOrWhiteSpace(req.Map) ? snapshot.MapName : req.Map,
+                Camera = snapshot.Camera with { VerticalFov = req.Camera.VerticalFov ?? snapshot.Camera.VerticalFov },
+                Viewmodel = overrides?.ApplyTo(snapshot.Viewmodel) ?? snapshot.Viewmodel
+            });
+        }
+
+        if (string.IsNullOrWhiteSpace(req.Map)) throw new FormatException("Batch item requires 'map' or 'demo'.");
+        return (req, new RenderStateSnapshot { MapName = req.Map, Camera = req.Camera, Viewmodel = req.Viewmodel });
+    }
+
+    public override async Task<int> ExecuteAsync(CommandContext context, BatchSettings settings, CancellationToken cancellationToken)
     {
         if (!File.Exists(settings.InputPath))
         {
             throw new FileNotFoundException($"Batch file not found: '{settings.InputPath}'.", settings.InputPath);
         }
 
-        var lines = File.ReadLines(settings.InputPath)
-            .Where(l => !string.IsNullOrWhiteSpace(l) && !l.TrimStart().StartsWith('#'))
-            .ToList();
-
-        var requests = lines
-            .Select(line => JsonSerializer.Deserialize<RenderRequest>(line, JsonOpts)
-                            ?? throw new FormatException($"Invalid JSONL line: {line}"))
-            .OrderBy(r => r.Map, StringComparer.OrdinalIgnoreCase) // group by map to reuse warm VRAM cache
-            .ToList();
+        // Resolve demo maps before grouping and keep all OpenGL work on one thread.
+        var provider = new DemoStateExtractor();
+        var requests = new List<(RenderRequest Request, RenderStateSnapshot Snapshot)>();
+        foreach (var line in File.ReadLines(settings.InputPath))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(line) || line.TrimStart().StartsWith('#')) continue;
+            requests.Add(await PrepareAsync(line, provider, cancellationToken));
+        }
 
         Directory.CreateDirectory(settings.OutDir);
 
@@ -58,22 +83,12 @@ public sealed class BatchCommand : Command<BatchSettings>
         var count = 0;
         double totalRenderMs = 0;
 
-        foreach (var req in requests)
+        foreach (var (req, state) in requests.OrderBy(r => r.Snapshot.MapName, StringComparer.OrdinalIgnoreCase))
         {
-            if (string.IsNullOrWhiteSpace(req.Map))
-            {
-                throw new InvalidOperationException($"Batch item #{count + 1} is missing 'map'.");
-            }
-
-            var source = Cs2AssetResolver.Resolve(req.Map, settings.AssetsPath ?? req.AssetsPath);
+            cancellationToken.ThrowIfCancellationRequested();
+            var source = Cs2AssetResolver.Resolve(state.MapName, settings.AssetsPath ?? req.AssetsPath);
             session.EnsureMapLoaded(source);
-
-            var snapshot = new RenderStateSnapshot
-            {
-                MapName = source.MapName,
-                Camera = req.Camera,
-                Viewmodel = req.Viewmodel
-            };
+            var snapshot = state with { MapName = source.MapName };
 
             var frame = session.RenderFrame(snapshot, req.Quality, req.Layers, req.Output.Width, req.Output.Height);
             var outPath = Path.IsPathRooted(req.Output.Path)
@@ -95,11 +110,11 @@ public sealed class BatchCommand : Command<BatchSettings>
 
             if (settings.Benchmark)
             {
-                Console.WriteLine($"[{count}/{requests.Count}] {source.MapName} -> {outPath} | load={frame.MapLoadTimeMs:F0}ms render={frame.RenderTimeMs:F1}ms");
+                Console.WriteLine(FormattableString.Invariant($"[{count}/{requests.Count}] {source.MapName} -> {outPath} | load={frame.MapLoadTimeMs:F0}ms render={frame.RenderTimeMs:F1}ms"));
             }
         }
 
-        Console.WriteLine($"Batch completed: {count} shots rendered | avgRender={(count > 0 ? totalRenderMs / count : 0):F1}ms");
+        Console.WriteLine(FormattableString.Invariant($"Batch completed: {count} shots rendered | avgRender={(count > 0 ? totalRenderMs / count : 0):F1}ms"));
         return 0;
     }
 }
