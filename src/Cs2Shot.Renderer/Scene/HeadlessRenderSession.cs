@@ -69,6 +69,7 @@ public sealed class HeadlessRenderSession : IDisposable
     private ModelSceneNode? _vmWeaponNode;
     private WorldPlayerScene? _worldPlayers;
     private UtilityScene? _utilityScene;
+    private UtilityEffectPass? _utilityEffectPass;
     private DynamicObjectScene? _dynamicObjects;
     private readonly Dictionary<(int Buffer, nint Start, int Count, int Size), int> _mirroredIndices = [];
     private string? _loadedVmKey;
@@ -184,6 +185,7 @@ public sealed class HeadlessRenderSession : IDisposable
         _entitySystem = _renderer.EntitySystem;
         _worldPlayers = new WorldPlayerScene(_scene);
         _utilityScene = new UtilityScene(_scene);
+        _utilityEffectPass = new UtilityEffectPass();
         _dynamicObjects = new DynamicObjectScene(_scene, _appearanceProvider);
 
         var mapPath = $"maps/{source.MapName}.vmap_c";
@@ -368,6 +370,12 @@ public sealed class HeadlessRenderSession : IDisposable
                 _scene.UpdateBuffers();
                 _renderer.Render(_mainFramebuffer);
                 if (pass == 0) _rendererContext.TextureStreaming.FinishAllStreaming(CancellationToken.None);
+            }
+            if (_utilityScene is not null && _utilityEffectPass is not null && _utilityScene.ActiveSmokes.Count + _utilityScene.ActiveInfernos.Count > 0)
+            {
+                _utilityEffectPass.UpdateSmokes(_utilityScene.ActiveSmokes);
+                _utilityEffectPass.UpdateInfernos(_utilityScene.ActiveInfernos);
+                _utilityEffectPass.Render(_mainFramebuffer, cam);
             }
             _renderer.PostprocessRender(_mainFramebuffer, _outputFramebuffer, flipY: false);
         }
@@ -982,6 +990,8 @@ public sealed class HeadlessRenderSession : IDisposable
         _textRenderer = null;
         _worldPlayers?.Dispose();
         _worldPlayers = null;
+        _utilityEffectPass?.Dispose();
+        _utilityEffectPass = null;
         _utilityScene?.Dispose();
         _utilityScene = null;
         _dynamicObjects?.Dispose();
