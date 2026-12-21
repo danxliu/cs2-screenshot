@@ -534,6 +534,8 @@ public sealed class HeadlessRenderSession : IDisposable
             var yaw = player.BodyOrientation.Y * (MathF.PI / 180.0f);
             var transform = Matrix4x4.CreateFromAxisAngle(Vector3.UnitZ, yaw)
                             * Matrix4x4.CreateTranslation(player.Position);
+            var isCrouching = player.DuckAmount >= 0.5f;
+            var animationClipPath = ResolveWorldAnimationClipPath(player.ActiveWeapon, isCrouching);
             try
             {
                 _worldPlayers.Upsert(
@@ -541,7 +543,8 @@ public sealed class HeadlessRenderSession : IDisposable
                     appearance.CharacterModelPath,
                     transform,
                     weaponPath,
-                    onWarning: warnings.Add);
+                    onWarning: warnings.Add,
+                    animationClipPath: animationClipPath);
             }
             catch (Exception ex) when (ex is InvalidOperationException or FileNotFoundException)
             {
@@ -551,6 +554,41 @@ public sealed class HeadlessRenderSession : IDisposable
         }
 
         _worldPlayers.RemoveMissing(activeIds);
+    }
+
+    internal static string? ResolveWorldAnimationClipPath(string? activeWeapon, bool isCrouching)
+    {
+        if (string.IsNullOrWhiteSpace(activeWeapon))
+        {
+            return null;
+        }
+
+        var weapon = activeWeapon.Trim().ToLowerInvariant();
+        if (weapon == "none")
+        {
+            return null;
+        }
+
+        var crouchPrefix = isCrouching ? "crouch_" : string.Empty;
+
+        if (weapon.StartsWith("weapon_knife", StringComparison.Ordinal) || weapon == "weapon_bayonet")
+        {
+            return $"animation/anims/world/knife/_default_knife/idle_{crouchPrefix}knife.vnmclip";
+        }
+
+        return weapon switch
+        {
+            "weapon_glock" or "weapon_hkp2000" or "weapon_usp_silencer" or "weapon_deagle"
+                or "weapon_p250" or "weapon_fiveseven" or "weapon_tec9" or "weapon_cz75a"
+                or "weapon_revolver" or "weapon_elite" or "weapon_taser"
+                => $"animation/anims/world/pistol/_default_pistol/idle_{crouchPrefix}pistol.vnmclip",
+
+            "weapon_hegrenade" or "weapon_flashbang" or "weapon_smokegrenade"
+                or "weapon_molotov" or "weapon_incgrenade" or "weapon_decoy"
+                => $"animation/anims/world/grenade/_default_grenade/idle_{crouchPrefix}grenade.vnmclip",
+
+            _ => $"animation/anims/world/rifle/_default_rifle/idle_{crouchPrefix}rifle.vnmclip",
+        };
     }
 
     private void EnsureViewmodelNodes(ResolvedWeaponAppearance resolved, bool leftHand, List<string> warnings)

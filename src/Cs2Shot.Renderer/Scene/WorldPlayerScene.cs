@@ -44,21 +44,25 @@ public sealed class WorldPlayerScene : IDisposable
     /// <param name="weaponModelPath">An optional weapon model resource path.</param>
     /// <param name="visible">Whether the player models should be rendered.</param>
     /// <param name="onWarning">Optional callback invoked when a non-fatal warning occurs (e.g. weapon load/attachment failure).</param>
+    /// <param name="animationClipPath">Optional AnimGraph2 clip path (<c>.vnmclip</c>) to apply to the character.</param>
     public void Upsert(
         int playerEntityId,
         string modelPath,
         Matrix4x4 transform,
         string? weaponModelPath = null,
         bool visible = true,
-        Action<string>? onWarning = null)
+        Action<string>? onWarning = null,
+        string? animationClipPath = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(modelPath);
         var effectiveWeaponModelPath = string.IsNullOrWhiteSpace(weaponModelPath) ? null : weaponModelPath;
+        var effectiveAnimationClipPath = string.IsNullOrWhiteSpace(animationClipPath) ? null : animationClipPath;
 
         if (_players.TryGetValue(playerEntityId, out var current)
             && PathsMatch(current.ModelPath, modelPath)
-            && PathsMatch(current.WeaponModelPath, effectiveWeaponModelPath))
+            && PathsMatch(current.WeaponModelPath, effectiveWeaponModelPath)
+            && PathsMatch(current.AnimationClipPath, effectiveAnimationClipPath))
         {
             current.Character.Transform = transform;
             current.Character.Visible = visible;
@@ -71,7 +75,7 @@ public sealed class WorldPlayerScene : IDisposable
         }
 
         var character = CreateModelNode(modelPath, transform, visible);
-        StartEmbeddedAnimation(character);
+        ApplyAnimation(character, effectiveAnimationClipPath, onWarning);
         character.Transform = transform;
         ModelSceneNode? weapon = null;
         string? resolvedAttachment = null;
@@ -149,7 +153,13 @@ public sealed class WorldPlayerScene : IDisposable
             RemoveNodes(current);
         }
 
-        _players[playerEntityId] = new PlayerNodes(modelPath, effectiveWeaponModelPath, character, weapon, resolvedAttachment);
+        _players[playerEntityId] = new PlayerNodes(
+            modelPath,
+            effectiveWeaponModelPath,
+            effectiveAnimationClipPath,
+            character,
+            weapon,
+            resolvedAttachment);
     }
 
     internal IReadOnlyList<(int EntityId, string ModelPath, ModelSceneNode Character, ModelSceneNode? Weapon, string? AttachmentName)> GetDiagnosticSnapshots() =>
@@ -217,6 +227,34 @@ public sealed class WorldPlayerScene : IDisposable
         };
 
         return node;
+    }
+
+    private void ApplyAnimation(ModelSceneNode character, string? animationClipPath, Action<string>? onWarning)
+    {
+        if (animationClipPath is not null)
+        {
+            var animPath = StripCompiledSuffix(animationClipPath);
+            try
+            {
+                var animRes = _scene.RendererContext.FileLoader.LoadFileCompiled(animPath);
+                if (animRes?.DataBlock is ValveResourceFormat.ResourceTypes.ModelAnimation2.AnimationClip clip)
+                {
+                    character.LoadAnimationClip(clip);
+                    character.SetAnimationByName(clip.Name, 0f, true);
+                    character.AnimationController.Looping = true;
+                    character.AnimationController.IsPaused = false;
+                    return;
+                }
+
+                onWarning?.Invoke($"World player animation clip '{animPath}' not found or unsupported format; falling back to embedded animation.");
+            }
+            catch (Exception ex)
+            {
+                onWarning?.Invoke($"Could not load world player animation clip '{animPath}': {ex.GetType().Name}: {ex.Message}; falling back to embedded animation.");
+            }
+        }
+
+        StartEmbeddedAnimation(character);
     }
 
     private static void StartEmbeddedAnimation(ModelSceneNode character)
@@ -291,6 +329,7 @@ public sealed class WorldPlayerScene : IDisposable
     private sealed record PlayerNodes(
         string ModelPath,
         string? WeaponModelPath,
+        string? AnimationClipPath,
         ModelSceneNode Character,
         ModelSceneNode? Weapon,
         string? AttachmentName);
