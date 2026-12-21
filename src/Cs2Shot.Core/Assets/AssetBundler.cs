@@ -1,9 +1,10 @@
 using System.Text.Json;
-using Cs2Shot.Core.Models;
+using ValveKeyValue;
 using ValvePak;
 using ValveResourceFormat;
-using ValveResourceFormat.Blocks;
 using ValveResourceFormat.IO;
+using ValveResourceFormat.ResourceTypes;
+using ValveResourceFormat.Serialization.KeyValues;
 
 namespace Cs2Shot.Core.Assets;
 
@@ -35,6 +36,7 @@ public static class AssetBundler
             throw new ArgumentException("At least one map name must be specified.", nameof(mapNames));
         }
 
+        var maps = mapNames.Select(Cs2AssetResolver.NormalizeMapName).Distinct().ToArray();
         var root = !string.IsNullOrWhiteSpace(cs2AssetsPath)
             ? Path.GetFullPath(cs2AssetsPath)
             : Cs2AssetResolver.AutoDetectCs2Directory()
@@ -56,7 +58,7 @@ public static class AssetBundler
         var extractedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var visitedResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var queue = new Queue<string>();
-        var missingCount = 0;
+        var missing = new List<string>();
 
         using var pak = new Package();
         pak.Read(pakPath);
@@ -66,18 +68,15 @@ public static class AssetBundler
         if (File.Exists(gameInfoPath))
         {
             fileLoader.FindAndLoadSearchPaths(gameInfoPath);
+            totalBytes += WriteRendererSettings(gameInfoPath, outSharedDir);
         }
 
         var mapPackages = new List<Package>();
         try
         {
-            // 1. Copy each map VPK verbatim (+ prefabs) and keep packages open while walking RERL dependencies.
-            foreach (var rawMap in mapNames)
+            // Keep the original packages open while walking their external references.
+            foreach (var mapName in maps)
             {
-                var mapName = rawMap.EndsWith(".vpk", StringComparison.OrdinalIgnoreCase)
-                    ? Path.GetFileNameWithoutExtension(rawMap)
-                    : rawMap.Trim();
-
                 var srcMapVpk = Path.Combine(root, "maps", $"{mapName}.vpk");
                 if (!File.Exists(srcMapVpk))
                 {
@@ -94,30 +93,9 @@ public static class AssetBundler
                 mapPackages.Add(mapPkg);
                 fileLoader.AddPackageToSearch(mapPkg);
                 SeedPackageEntries(mapPkg, visitedResources, queue);
-
-                // Also copy and seed map prefab VPKs (e.g., 3D skybox)
-                var srcPrefabDir = Path.Combine(root, "maps", "prefabs", mapName);
-                if (Directory.Exists(srcPrefabDir))
-                {
-                    var dstPrefabDir = Path.Combine(outMapsDir, "prefabs", mapName);
-                    Directory.CreateDirectory(dstPrefabDir);
-                    foreach (var f in Directory.EnumerateFiles(srcPrefabDir, "*.vpk"))
-                    {
-                        var dst = Path.Combine(dstPrefabDir, Path.GetFileName(f));
-                        File.Copy(f, dst, overwrite: true);
-                        totalBytes += new FileInfo(dst).Length;
-                        onProgress?.Invoke($"Copied map prefab VPK: prefabs/{mapName}/{Path.GetFileName(f)}");
-
-                        var prefabPkg = new Package();
-                        prefabPkg.Read(f);
-                        mapPackages.Add(prefabPkg);
-                        fileLoader.AddPackageToSearch(prefabPkg);
-                        SeedPackageEntries(prefabPkg, visitedResources, queue);
-                    }
-                }
             }
 
-            // 2. Seed extra requested resources (e.g., default viewmodels, agents, animations)
+            // Seed extra requested resources (e.g., default viewmodels, agents, animations)
             if (extraResourcePaths is not null)
             {
                 foreach (var path in extraResourcePaths)
@@ -139,7 +117,7 @@ public static class AssetBundler
                 }
             }
 
-            // 3. Copy essential shader VPK directories (both csgo and sibling core) — tiny compared to 54 GB pak01
+            // Copy shader archives from both csgo and core.
             foreach (var shaderVpkName in new[] { "shaders_vulkan_dir.vpk" })
             {
                 var srcShader = Path.Combine(root, shaderVpkName);
@@ -158,78 +136,65 @@ public static class AssetBundler
                 }
             }
 
-            // 4. BFS walk over RERL external reference blocks and extract referenced shared assets
+            // Walk external references breadth-first and extract shared assets.
             onProgress?.Invoke($"Walking dependency graph ({queue.Count} seed resources)...");
+            var nextProgress = 1000;
             while (queue.Count > 0)
             {
                 var resPath = queue.Dequeue();
 
-                // Check if this file exists in pak01 (map-local files are already inside maps/<name>.vpk)
-                var entry = pak.FindEntry(resPath);
-                if (entry is not null && extractedFiles.Add(resPath))
+                // Sky worlds can live in a shared prefab folder or inside their parent VPK.
+                if (resPath.StartsWith("maps/", StringComparison.OrdinalIgnoreCase)
+                    && resPath.EndsWith(".vmap_c", StringComparison.OrdinalIgnoreCase)
+                    && !mapPackages.Any(p => p.FindEntry(resPath) != null))
                 {
-                    pak.ReadEntry(entry, out var bytes);
-                    var dstPath = Path.Combine(outSharedDir, resPath.Replace('/', Path.DirectorySeparatorChar));
-                    var dstDir = Path.GetDirectoryName(dstPath);
-                    if (!string.IsNullOrEmpty(dstDir))
+                    var archive = Path.ChangeExtension(resPath, ".vpk");
+                    var (diskPath, outer, _) = fileLoader.FindFile(archive, logNotFound: false);
+                    if (diskPath != null)
                     {
-                        Directory.CreateDirectory(dstDir);
+                        var destination = Path.Combine(outFull, archive);
+                        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                        File.Copy(diskPath, destination, overwrite: true);
+                        totalBytes += new FileInfo(destination).Length;
+                        onProgress?.Invoke($"Copied map prefab VPK: {archive}");
                     }
+                    if ((diskPath != null || outer != null) && fileLoader.TryMountMapPackage(archive)
+                        && fileLoader.FindFile(resPath).Package is { } prefab && !mapPackages.Contains(prefab))
+                    {
+                        mapPackages.Add(prefab);
+                        SeedPackageEntries(prefab, visitedResources, queue);
+                    }
+                }
+
+                // Map and prefab packages already travel with the bundle. Extract other sources once.
+                var (file, package, entry) = fileLoader.FindFile(resPath, logNotFound: false);
+                byte[] bytes;
+                if (entry != null && package != null)
+                {
+                    package.ReadEntry(entry, out bytes);
+                }
+                else if (file != null)
+                {
+                    bytes = File.ReadAllBytes(file);
+                }
+                else
+                {
+                    missing.Add(resPath);
+                    continue;
+                }
+                if ((package == null || !mapPackages.Contains(package)) && extractedFiles.Add(resPath))
+                {
+                    var dstPath = Path.Combine(outSharedDir, resPath);
+                    Directory.CreateDirectory(Path.GetDirectoryName(dstPath)!);
                     File.WriteAllBytes(dstPath, bytes);
                     totalBytes += bytes.Length;
-
-                    EnqueueReferencesFromBytes(bytes, resPath, visitedResources, queue);
                 }
-                else if (entry is null)
+                EnqueueReferencesFromBytes(bytes, resPath, visitedResources, queue);
+
+                if (extractedFiles.Count >= nextProgress)
                 {
-                    // Read from mounted map/prefab packages (or core pak) to discover transitive references
-                    byte[]? bytes = null;
-                    foreach (var mp in mapPackages)
-                    {
-                        var me = mp.FindEntry(resPath);
-                        if (me is not null)
-                        {
-                            mp.ReadEntry(me, out bytes);
-                            break;
-                        }
-                    }
-
-                    if (bytes is null)
-                    {
-                        // Also check game/core pak01_dir.vpk if present (e.g., dev/blue_noise_256.vtex_c)
-                        var corePakPath = Path.GetFullPath(Path.Combine(root, "..", "core", "pak01_dir.vpk"));
-                        if (File.Exists(corePakPath))
-                        {
-                            using var stream = fileLoader.GetFileStream(resPath);
-                            if (stream is not null)
-                            {
-                                using var ms = new MemoryStream();
-                                stream.CopyTo(ms);
-                                bytes = ms.ToArray();
-                                if (extractedFiles.Add(resPath))
-                                {
-                                    var dstPath = Path.Combine(outSharedDir, resPath.Replace('/', Path.DirectorySeparatorChar));
-                                    var dstDir = Path.GetDirectoryName(dstPath);
-                                    if (!string.IsNullOrEmpty(dstDir)) Directory.CreateDirectory(dstDir);
-                                    File.WriteAllBytes(dstPath, bytes);
-                                    totalBytes += bytes.Length;
-                                }
-                            }
-                        }
-                    }
-
-                    if (bytes is null)
-                    {
-                        missingCount++;
-                        continue;
-                    }
-
-                    EnqueueReferencesFromBytes(bytes, resPath, visitedResources, queue);
-                }
-
-                if (extractedFiles.Count > 0 && extractedFiles.Count % 1000 == 0)
-                {
-                    onProgress?.Invoke($"Extracted {extractedFiles.Count} shared files ({totalBytes / (1024.0 * 1024.0):F1} MB), queue={queue.Count}");
+                    nextProgress += 1000;
+                    onProgress?.Invoke(FormattableString.Invariant($"Extracted {extractedFiles.Count} shared files ({totalBytes / (1024.0 * 1024.0):F1} MB), queue={queue.Count}"));
                 }
             }
         }
@@ -245,8 +210,9 @@ public static class AssetBundler
         {
             FormatVersion = 1,
             CreatedAtUtc = DateTimeOffset.UtcNow,
-            Maps = mapNames.ToList(),
+            Maps = maps,
             ExtractedFileCount = extractedFiles.Count,
+            MissingReferences = missing,
             TotalBytes = totalBytes,
             UsesExtractedSharedTree = true
         };
@@ -257,11 +223,38 @@ public static class AssetBundler
         return new BundleResult
         {
             OutputDirectory = outFull,
-            Maps = mapNames.ToList(),
+            Maps = maps,
             ExtractedFileCount = extractedFiles.Count,
-            MissingReferenceCount = missingCount,
+            MissingReferenceCount = missing.Count,
             TotalBytes = totalBytes
         };
+    }
+
+    private static long WriteRendererSettings(string source, string destination)
+    {
+        // Preserve CS2 shader selection, exposure and lighting without importing installation search paths.
+        using var input = File.OpenRead(source);
+        var serializer = KVSerializer.Create(KVSerializationFormat.KeyValues1Text);
+        ValveKeyValue.KVObject root = serializer.Deserialize(input);
+        var settings = new ValveKeyValue.KVObject();
+        foreach (var section in new[] { "game", "Particles", "WorldRenderer", "SceneSystem" })
+        {
+            if (root.TryGetValue(section, out var value)) settings.Add(section, value);
+        }
+        if (root.TryGetValue("Engine2", out var engine))
+        {
+            var render = new ValveKeyValue.KVObject();
+            if (engine.TryGetValue("RenderingPipeline", out var pipeline)) render.Add("RenderingPipeline", pipeline);
+            if (engine.TryGetValue("MapMaxCoord", out var coord)) render.Add("MapMaxCoord", coord);
+            settings.Add("Engine2", render);
+        }
+        if (root.TryGetValue("FileSystem", out var fs) && fs.TryGetValue("SteamAppId", out var app))
+        {
+            settings.Add("FileSystem", new ValveKeyValue.KVObject { { "SteamAppId", app } });
+        }
+        using var output = File.Create(Path.Combine(destination, "gameinfo.gi"));
+        serializer.Serialize(output, settings, "GameInfo");
+        return output.Length;
     }
 
     private static void SeedPackageEntries(Package pkg, HashSet<string> visited, Queue<string> queue)
@@ -304,9 +297,24 @@ public static class AssetBundler
 
         try
         {
-            using var resource = new Resource();
+            using var resource = new Resource { FileName = resPath };
             using var ms = new MemoryStream(bytes, writable: false);
             resource.Read(ms);
+
+            // Some maps store the only sky reference in an entity, outside the RERL block.
+            if (resource.DataBlock is EntityLump lump)
+            {
+                foreach (var entity in lump.GetEntities())
+                {
+                    if (entity.GetStringProperty("classname") != "skybox_reference" ||
+                        entity.GetStringProperty("targetmapname") is not { Length: > 0 } target) continue;
+
+                    var name = NormalizePath(target);
+                    if (!name.StartsWith("maps/", StringComparison.OrdinalIgnoreCase)) name = "maps/" + name;
+                    var sky = Path.ChangeExtension(name, ".vmap_c");
+                    if (visited.Add(sky)) queue.Enqueue(sky);
+                }
+            }
 
             if (resource.ExternalReferences is not { ResourceRefInfoList: { } refs })
             {
@@ -333,8 +341,15 @@ public static class AssetBundler
         }
     }
 
-    private static string NormalizePath(string path) =>
-        path.Replace('\\', '/').TrimStart('/');
+    private static string NormalizePath(string path)
+    {
+        var relative = path.Replace('\\', '/');
+        if (relative.Contains(':') || relative.Split('/').Any(part => part is "" or "." or ".." || part.EndsWith(' ') || part.EndsWith('.')))
+        {
+            throw new InvalidDataException($"Invalid resource name: '{path}'.");
+        }
+        return relative;
+    }
 
     private static bool IsCompiledResource(string path) =>
         path.EndsWith("_c", StringComparison.OrdinalIgnoreCase);

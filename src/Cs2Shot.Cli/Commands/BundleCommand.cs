@@ -37,20 +37,20 @@ public sealed class BundleCommand : Command<BundleSettings>
         if (settings.IncludeViewmodels)
         {
             var provider = new DefaultWeaponAppearanceProvider();
-            extras =
-            [
-                "agents/models/tm_professional/tm_professional_varf3.vmdl_c",
-                "agents/models/ctm_sas/ctm_sas.vmdl_c"
-            ];
+            var resources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var item in DefaultWeaponAppearanceProvider.SupportedItems)
+            foreach (var team in Enum.GetValues<TeamSide>())
+            foreach (var state in Enum.GetValues<ViewmodelActionState>())
             {
-                var resolved = provider.Resolve(new ViewmodelSpec { Item = item });
-                extras.Add(resolved.WeaponModelPath);
+                var resolved = provider.Resolve(new ViewmodelSpec { Item = item, Team = team, State = state });
+                resources.Add(resolved.ArmsModelPath);
+                resources.Add(resolved.WeaponModelPath);
                 if (!string.IsNullOrWhiteSpace(resolved.AnimationClipPath))
                 {
-                    extras.Add(resolved.AnimationClipPath);
+                    resources.Add(resolved.AnimationClipPath);
                 }
             }
+            extras = [.. resources];
         }
 
         var result = AssetBundler.CreateBundle(
@@ -62,7 +62,7 @@ public sealed class BundleCommand : Command<BundleSettings>
 
         var mb = result.TotalBytes / (1024.0 * 1024.0);
         Console.WriteLine(
-            $"Bundle ready: {result.OutputDirectory} | maps={string.Join(",", result.Maps)} | sharedFiles={result.ExtractedFileCount} | missing={result.MissingReferenceCount} | totalSize={mb:F1} MB");
+            FormattableString.Invariant($"Bundle ready: {result.OutputDirectory} | maps={string.Join(",", result.Maps)} | sharedFiles={result.ExtractedFileCount} | missing={result.MissingReferenceCount} | totalSize={mb:F1} MB"));
 
         return 0;
     }

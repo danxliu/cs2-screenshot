@@ -15,6 +15,21 @@ public sealed record ResolvedAssetSource
 
 public static partial class Cs2AssetResolver
 {
+    internal static string NormalizeMapName(string value)
+    {
+        var name = value.Trim();
+        if (name.EndsWith(".vpk", StringComparison.OrdinalIgnoreCase))
+        {
+            name = Path.GetFileNameWithoutExtension(name);
+        }
+        if (name.Length == 0 || name is "." or ".." || name.IndexOfAny(['/', '\\', ':']) >= 0 ||
+            name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            throw new ArgumentException($"Invalid map name: '{value}'.");
+        }
+        return name.ToLowerInvariant();
+    }
+
     public static string? AutoDetectCs2Directory()
     {
         var candidates = new List<string>
@@ -53,22 +68,21 @@ public static partial class Cs2AssetResolver
         string mapVpk;
         string mapName;
 
-        if (mapNameOrPath.EndsWith(".vpk", StringComparison.OrdinalIgnoreCase) && File.Exists(mapNameOrPath))
+        if (mapNameOrPath.EndsWith(".vpk", StringComparison.OrdinalIgnoreCase) &&
+            (File.Exists(mapNameOrPath) || !string.IsNullOrEmpty(Path.GetDirectoryName(mapNameOrPath))))
         {
             mapVpk = Path.GetFullPath(mapNameOrPath);
-            mapName = Path.GetFileNameWithoutExtension(mapVpk);
+            mapName = NormalizeMapName(mapVpk);
         }
         else
         {
-            mapName = mapNameOrPath.EndsWith(".vpk", StringComparison.OrdinalIgnoreCase)
-                ? Path.GetFileNameWithoutExtension(mapNameOrPath)
-                : mapNameOrPath.Trim();
+            mapName = NormalizeMapName(mapNameOrPath);
 
             mapVpk = Path.Combine(root, "maps", $"{mapName}.vpk");
-            if (!File.Exists(mapVpk))
-            {
-                throw new FileNotFoundException($"Map VPK not found: '{mapVpk}'.", mapVpk);
-            }
+        }
+        if (!File.Exists(mapVpk))
+        {
+            throw new FileNotFoundException($"Map VPK not found: '{mapVpk}'.", mapVpk);
         }
 
         var pak01 = isBundle
@@ -78,7 +92,15 @@ public static partial class Cs2AssetResolver
         if (!File.Exists(pak01))
         {
             // Fallback for extracted directory bundles that store files under shared/ directly.
-            pak01 = isBundle ? Path.Combine(root, "shared") : pak01;
+            if (!isBundle)
+            {
+                throw new FileNotFoundException($"Missing CS2 asset archive: '{pak01}'.", pak01);
+            }
+            pak01 = Path.Combine(root, "shared");
+            if (!Directory.Exists(pak01))
+            {
+                throw new DirectoryNotFoundException($"Missing bundle assets: '{pak01}'.");
+            }
         }
 
         return new ResolvedAssetSource
@@ -122,19 +144,26 @@ public static partial class Cs2AssetResolver
         public DateTimeOffset CreatedAtUtc { get; init; } = DateTimeOffset.UtcNow;
         public required IReadOnlyList<string> Maps { get; init; }
         public int ExtractedFileCount { get; init; }
+        public IReadOnlyList<string> MissingReferences { get; init; } = [];
         public long TotalBytes { get; init; }
         public bool UsesExtractedSharedTree { get; init; } = true;
     }
 
     public static BundleManifest? TryReadManifest(string bundleDir)
     {
-        var path = Path.Combine(bundleDir, "bundle.json");
-        if (!File.Exists(path))
+        if (string.IsNullOrWhiteSpace(bundleDir)) return null;
+        try
+        {
+            using var stream = File.OpenRead(Path.Combine(bundleDir, "bundle.json"));
+            var manifest = JsonSerializer.Deserialize<BundleManifest>(stream);
+            return manifest is { Maps.Count: > 0 } && !manifest.Maps.Any(string.IsNullOrWhiteSpace)
+                ? manifest
+                : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException)
         {
             return null;
         }
-
-        return JsonSerializer.Deserialize<BundleManifest>(File.ReadAllText(path));
     }
 
     private static void TryAddSteamRegistryPaths(List<string> candidates)

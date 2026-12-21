@@ -139,18 +139,10 @@ public sealed class HeadlessRenderSession : IDisposable
                 }
             }
 
-            // Mount bundled prefab VPKs (e.g., 3D skybox)
-            var prefabsDir = Path.Combine(source.RootDirectory, "maps", "prefabs", source.MapName);
-            if (Directory.Exists(prefabsDir))
-            {
-                foreach (var prefabVpk in Directory.EnumerateFiles(prefabsDir, "*.vpk"))
-                {
-                    var pkg = new Package();
-                    pkg.Read(prefabVpk);
-                    _extraPackages.Add(pkg);
-                    _fileLoader.AddPackageToSearch(pkg);
-                }
-            }
+            // VRF mounts each spawn group's VPK by its original maps/... path.
+            _fileLoader.AddDiskPathToSearch(source.RootDirectory);
+            var bundleInfo = Path.Combine(sharedDir, "gameinfo.gi");
+            if (File.Exists(bundleInfo)) _fileLoader.FindAndLoadSearchPaths(bundleInfo);
         }
         else
         {
