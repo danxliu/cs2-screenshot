@@ -535,7 +535,12 @@ public sealed class HeadlessRenderSession : IDisposable
             var transform = Matrix4x4.CreateFromAxisAngle(Vector3.UnitZ, yaw)
                             * Matrix4x4.CreateTranslation(player.Position);
             var isCrouching = player.DuckAmount >= 0.5f;
-            var animationClipPath = ResolveWorldAnimationClipPath(player.ActiveWeapon, isCrouching);
+            var animationClipPath = ResolveWorldAnimationClipPath(
+                player.ActiveWeapon,
+                isCrouching,
+                player.IsGrounded,
+                player.Velocity,
+                player.Yaw);
             try
             {
                 _worldPlayers.Upsert(
@@ -556,7 +561,64 @@ public sealed class HeadlessRenderSession : IDisposable
         _worldPlayers.RemoveMissing(activeIds);
     }
 
-    internal static string? ResolveWorldAnimationClipPath(string? activeWeapon, bool isCrouching)
+    private const float WorldMoveSpeedThreshold = 25.0f;
+    private const float WorldRunSpeedThreshold = 150.0f;
+    private const float WorldAirMoveSpeedThreshold = 100.0f;
+
+    private static readonly string[] EightWayDirections = ["n", "ne", "e", "se", "s", "sw", "w", "nw"];
+    private static readonly string[] FourWayDirections = ["n", "e", "s", "w"];
+
+    internal static string? ResolveWorldAnimationClipPath(
+        string? activeWeapon,
+        bool isCrouching,
+        bool isOnGround = true,
+        Vector3 velocity = default,
+        float yawDegrees = 0f)
+    {
+        var category = ResolveWorldAnimationCategory(activeWeapon);
+        if (category is null)
+        {
+            return null;
+        }
+
+        var prefix = $"animation/anims/world/{category}/_default_{category}";
+        var crouchPrefix = isCrouching ? "crouch_" : string.Empty;
+
+        // Grenade category in pak01_dir.vpk only ships idle_grenade and idle_crouch_grenade.
+        if (category == "grenade")
+        {
+            return $"{prefix}/idle_{crouchPrefix}grenade.vnmclip";
+        }
+
+        var horizontalSpeed = MathF.Sqrt(velocity.X * velocity.X + velocity.Y * velocity.Y);
+
+        if (!isOnGround)
+        {
+            if (horizontalSpeed >= WorldAirMoveSpeedThreshold)
+            {
+                var dir4 = ResolveRelativeDirection(velocity, yawDegrees, FourWayDirections);
+                return $"{prefix}/inair_{crouchPrefix}{dir4}_{category}.vnmclip";
+            }
+
+            return $"{prefix}/inair_{crouchPrefix}stand_{category}.vnmclip";
+        }
+
+        if (horizontalSpeed >= WorldMoveSpeedThreshold)
+        {
+            var dir8 = ResolveRelativeDirection(velocity, yawDegrees, EightWayDirections);
+            if (isCrouching)
+            {
+                return $"{prefix}/crouch_{dir8}_{category}.vnmclip";
+            }
+
+            var movePrefix = horizontalSpeed >= WorldRunSpeedThreshold ? "run" : "walk";
+            return $"{prefix}/{movePrefix}_{dir8}_{category}.vnmclip";
+        }
+
+        return $"{prefix}/idle_{crouchPrefix}{category}.vnmclip";
+    }
+
+    private static string? ResolveWorldAnimationCategory(string? activeWeapon)
     {
         if (string.IsNullOrWhiteSpace(activeWeapon))
         {
@@ -569,11 +631,9 @@ public sealed class HeadlessRenderSession : IDisposable
             return null;
         }
 
-        var crouchPrefix = isCrouching ? "crouch_" : string.Empty;
-
         if (weapon.StartsWith("weapon_knife", StringComparison.Ordinal) || weapon == "weapon_bayonet")
         {
-            return $"animation/anims/world/knife/_default_knife/idle_{crouchPrefix}knife.vnmclip";
+            return "knife";
         }
 
         return weapon switch
@@ -581,14 +641,29 @@ public sealed class HeadlessRenderSession : IDisposable
             "weapon_glock" or "weapon_hkp2000" or "weapon_usp_silencer" or "weapon_deagle"
                 or "weapon_p250" or "weapon_fiveseven" or "weapon_tec9" or "weapon_cz75a"
                 or "weapon_revolver" or "weapon_elite" or "weapon_taser"
-                => $"animation/anims/world/pistol/_default_pistol/idle_{crouchPrefix}pistol.vnmclip",
+                => "pistol",
 
             "weapon_hegrenade" or "weapon_flashbang" or "weapon_smokegrenade"
                 or "weapon_molotov" or "weapon_incgrenade" or "weapon_decoy"
-                => $"animation/anims/world/grenade/_default_grenade/idle_{crouchPrefix}grenade.vnmclip",
+                => "grenade",
 
-            _ => $"animation/anims/world/rifle/_default_rifle/idle_{crouchPrefix}rifle.vnmclip",
+            _ => "rifle",
         };
+    }
+
+    private static string ResolveRelativeDirection(Vector3 velocity, float yawDegrees, string[] directions)
+    {
+        var velAngleDeg = MathF.Atan2(velocity.Y, velocity.X) * (180.0f / MathF.PI);
+        // Clockwise angle from player forward (+X at yaw=0) so +90 deg world (+Y) is 'w' (left) and -90 deg is 'e' (right).
+        var cwAngle = (yawDegrees - velAngleDeg) % 360.0f;
+        if (cwAngle < 0.0f)
+        {
+            cwAngle += 360.0f;
+        }
+
+        var step = 360.0f / directions.Length;
+        var index = (int)MathF.Round(cwAngle / step) % directions.Length;
+        return directions[index];
     }
 
     private void EnsureViewmodelNodes(ResolvedWeaponAppearance resolved, bool leftHand, List<string> warnings)

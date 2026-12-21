@@ -50,6 +50,8 @@ public sealed class BundleCommand : Command<BundleSettings>
                     resources.Add(resolved.AnimationClipPath);
                 }
             }
+
+            SeedWorldAnimationClips(resources);
             extras = [.. resources];
         }
 
@@ -65,5 +67,39 @@ public sealed class BundleCommand : Command<BundleSettings>
             FormattableString.Invariant($"Bundle ready: {result.OutputDirectory} | maps={string.Join(",", result.Maps)} | sharedFiles={result.ExtractedFileCount} | missing={result.MissingReferenceCount} | totalSize={mb:F1} MB"));
 
         return 0;
+    }
+
+    private static void SeedWorldAnimationClips(HashSet<string> resources)
+    {
+        string[] allCategories = ["knife", "pistol", "grenade", "rifle"];
+        foreach (var category in allCategories)
+        {
+            var prefix = $"animation/anims/world/{category}/_default_{category}";
+            resources.Add($"{prefix}/idle_{category}.vnmclip");
+            resources.Add($"{prefix}/idle_crouch_{category}.vnmclip");
+        }
+
+        string[] directionalCategories = ["knife", "pistol", "rifle"];
+        string[] eightWay = ["n", "ne", "e", "se", "s", "sw", "w", "nw"];
+        string[] fourWay = ["n", "e", "s", "w"];
+        foreach (var category in directionalCategories)
+        {
+            var prefix = $"animation/anims/world/{category}/_default_{category}";
+            resources.Add($"{prefix}/inair_stand_{category}.vnmclip");
+            resources.Add($"{prefix}/inair_crouch_stand_{category}.vnmclip");
+
+            foreach (var dir4 in fourWay)
+            {
+                resources.Add($"{prefix}/inair_{dir4}_{category}.vnmclip");
+                resources.Add($"{prefix}/inair_crouch_{dir4}_{category}.vnmclip");
+            }
+
+            foreach (var dir8 in eightWay)
+            {
+                resources.Add($"{prefix}/crouch_{dir8}_{category}.vnmclip");
+                resources.Add($"{prefix}/walk_{dir8}_{category}.vnmclip");
+                resources.Add($"{prefix}/run_{dir8}_{category}.vnmclip");
+            }
+        }
     }
 }
