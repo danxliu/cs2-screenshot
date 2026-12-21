@@ -189,6 +189,22 @@ public sealed class RenderCommand : AsyncCommand<RenderSettings>
             var extractor = new DemoStateExtractor();
             snapshot = await extractor.ExtractSnapshotAsync(settings.SelectFrom(settings.DemoPath), cancellationToken);
 
+            if (!string.IsNullOrWhiteSpace(settings.Pos) || !string.IsNullOrWhiteSpace(settings.SetPos))
+            {
+                var (pos, pitch, yaw, roll, origin) = ResolvePose(settings);
+                snapshot = snapshot with
+                {
+                    Camera = snapshot.Camera with
+                    {
+                        Position = pos,
+                        Origin = origin,
+                        Pitch = pitch,
+                        Yaw = yaw,
+                        Roll = roll,
+                    }
+                };
+            }
+
             if (settings.Fov.HasValue)
             {
                 snapshot = snapshot with { Camera = snapshot.Camera with { VerticalFov = settings.Fov } };

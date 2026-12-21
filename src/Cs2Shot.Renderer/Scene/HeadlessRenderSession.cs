@@ -290,7 +290,7 @@ public sealed class HeadlessRenderSession : IDisposable
             _worldPlayers?.RemoveMissing(new HashSet<int>());
         }
 
-        if (layers.ShowUtility)
+        if (layers.ShowUtility && snapshot.Utility is not null)
         {
             SyncUtility(snapshot.Utility, warnings);
             SyncDynamicObjects(snapshot.Utility, warnings);
@@ -355,9 +355,11 @@ public sealed class HeadlessRenderSession : IDisposable
         try
         {
             foreach (var particle in hiddenParticles) particle.Visible = false;
+            if (quality.EnableParticles) _utilityScene?.PlaceScorchMarks();
             _rendererContext.ShaderLoader.LinkLoadedShaders();
             if (DiagEnabled) LogWorldPlayerDiagnostics("before-update", snapshot.OtherPlayers);
             _renderer.Update(updateContext);
+            if (quality.EnableParticles) _utilityScene?.Warmup(updateContext);
             if (DiagEnabled) LogWorldPlayerDiagnostics("after-update", snapshot.OtherPlayers);
             SyncViewmodelWeaponBone(updateContext);
             _scene.UpdateBuffers();
@@ -371,10 +373,9 @@ public sealed class HeadlessRenderSession : IDisposable
                 _renderer.Render(_mainFramebuffer);
                 if (pass == 0) _rendererContext.TextureStreaming.FinishAllStreaming(CancellationToken.None);
             }
-            if (_utilityScene is not null && _utilityEffectPass is not null && _utilityScene.ActiveSmokes.Count + _utilityScene.ActiveInfernos.Count > 0)
+            if (quality.EnableParticles && _utilityScene != null && _utilityEffectPass != null)
             {
                 _utilityEffectPass.UpdateSmokes(_utilityScene.ActiveSmokes);
-                _utilityEffectPass.UpdateInfernos(_utilityScene.ActiveInfernos);
                 _utilityEffectPass.Render(_mainFramebuffer, cam);
             }
             _renderer.PostprocessRender(_mainFramebuffer, _outputFramebuffer, flipY: false);
@@ -382,6 +383,7 @@ public sealed class HeadlessRenderSession : IDisposable
         finally
         {
             foreach (var particle in hiddenParticles) particle.Visible = true;
+            _utilityScene?.ClearScorchMarks();
         }
 
         GL.Finish();

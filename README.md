@@ -89,6 +89,9 @@ cs2shot.exe inspect-demo match.dem
 cs2shot.exe render --demo match.dem --tick 48210 --player "PlayerName" --show-hud false --out clean.png
 cs2shot.exe render --demo match.dem --tick 48210 --player "PlayerName" --show-hud true  --out hud.png
 
+# Show active utility at a demo tick
+cs2shot.exe render --demo match.dem --tick 18300 --player 0 --show-utility true --out utility.png
+
 # Decode a current CS2 crosshair share code (CS... format)
 cs2shot.exe decode-crosshair "CS499DOyymr6K7oR4kBcAZTsPPsWkRtRtz34ws8Zk5bq9f"
 
@@ -129,6 +132,8 @@ dotnet publish src/Cs2Shot.Cli/Cs2Shot.Cli.csproj -c Release -r win-x64 --self-c
 - **v1.3:** Linux headless `EglHeadlessContext` + optional HTTP/JSON warm daemon (`cs2shot serve`).
 
 ## Known Limitations
+
+- `--show-utility true` uses CS2 groundfire particles and scorch materials. The renderer estimates the fill and perimeter from active burn positions, surface normals and available map collision. Flames share the inferno's age; scorch marks last while the patches burn. Smoke combines native particles with a depth-tested approximation of the volume from decoded initial voxels (a spherical fallback if unavailable). It does not reproduce the game's full fluid simulation or bullet holes. `--no-particles` disables both effects.
 
 - Rebuild older bundles to include referenced sky archives, CS2 rendering settings, both teams and all supported viewmodel animation states. `bundle.json` lists unresolved `MissingReferences`. In the three-map test these were 212 bake-cache textures and 16 `.vgcxdata_c` references. Bundled and installed-asset renders can differ.
 - Crosshair share codes use only the current dash-free `CS...` (`cs2-v1`) container. Legacy `CSGO-...` codes are intentionally unsupported.

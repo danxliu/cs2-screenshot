@@ -1,11 +1,41 @@
 using System.Numerics;
 using Cs2Shot.Core.Models;
+using Cs2Shot.Renderer.Scene;
 using Xunit;
 
 namespace Cs2Shot.Tests;
 
 public sealed class InfernoRenderStateTests
 {
+    [Fact]
+    public void OverlappingBurnsHaveNoInteriorOutlineAndUseLocalCoordinates()
+    {
+        var origin = new Vector3(250, 500, -90);
+        var offset = new Vector3(60, 0, 0);
+        var state = new InfernoState
+        {
+            Position = origin,
+            BurningPatches =
+            [
+                new() { PatchIndex = 0, Position = origin, BurnNormal = Vector3.UnitZ },
+                new() { PatchIndex = 1, Position = origin + offset, BurnNormal = Vector3.UnitZ },
+            ],
+        };
+
+        var outline = UtilityScene.BuildOutlineSnapshot(state, null);
+        var positions = Assert.IsType<Vector3[]>(outline.AttributeData[("position", "vector")]);
+        Assert.NotEmpty(positions);
+        Assert.All(positions, point =>
+        {
+            var nearest = MathF.Min(point.Length(), Vector3.Distance(point, offset));
+            Assert.InRange(nearest, 37.99f, 38.01f);
+        });
+        var fill = UtilityScene.BuildFillSnapshot(state, null);
+        var interior = Assert.IsType<Vector3[]>(fill.AttributeData[("position", "vector")]);
+        Assert.Contains(interior, point => Vector3.Distance(point, offset * 0.5f) < 10f);
+        Assert.All(interior, point => Assert.Equal(0f, point.Z));
+    }
+
     [Fact]
     public void FromInfernoBuildsLinearTeamIndependentEffectAndPreservesPatchGeometry()
     {

@@ -270,7 +270,7 @@ internal sealed class UtilityStateExtractor
 
     private static float AgeFromServerTick(uint currentServerTick, uint startServerTick) =>
         currentServerTick >= startServerTick
-            ? (currentServerTick - startServerTick) / CsDemoParser.TickRate
+            ? (currentServerTick - startServerTick) / (float)CsDemoParser.TickRate
             : 0;
 
     private static Vector3 ToVec3(DemoFile.Vector vector) => new(vector.X, vector.Y, vector.Z);

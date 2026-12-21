@@ -2,6 +2,7 @@ using System.Numerics;
 using Cs2Shot.Core.Models;
 using OpenTK.Graphics.OpenGL;
 using ValveResourceFormat.Renderer;
+using ValveResourceFormat.Utils;
 
 namespace Cs2Shot.Renderer.Scene;
 
@@ -44,6 +45,7 @@ internal sealed class UtilityEffectPass : IDisposable
         public Vector3 BoundsMax;
         public Vector3 Center;
         public float Fade;
+        public float AgeSeconds;
 
         public void Dispose()
         {
@@ -81,12 +83,13 @@ internal sealed class UtilityEffectPass : IDisposable
             activeIds.Add(smoke.EntityId);
             var remaining = Math.Clamp(1f - (smoke.AgeSeconds / SmokeLifetimeSeconds), 0f, 1f);
             // Smooth bloom-in during first ~1.1s, smooth fade-out in last ~2.5s.
-            var fadeIn = Math.Clamp(smoke.AgeSeconds / 1.1f, 0.25f, 1f);
+            var fadeIn = Math.Clamp(smoke.AgeSeconds / 1.1f, 0f, 1f);
             var fadeOut = Math.Clamp(remaining / 0.16f, 0f, 1f);
             var fade = fadeIn * fadeOut * fadeOut * (3f - 2f * fadeOut);
 
             var needsUpload = !_smokeVolumes.TryGetValue(smoke.EntityId, out var entry)
                 || entry.VoxelUpdate != smoke.VoxelUpdate
+                || entry.Center != smoke.DetonationPosition
                 || entry.VoxelDataCount != smoke.VoxelData.Count;
 
             if (needsUpload)
@@ -97,6 +100,7 @@ internal sealed class UtilityEffectPass : IDisposable
             }
 
             entry!.Fade = fade;
+            entry.AgeSeconds = smoke.AgeSeconds;
         }
 
         foreach (var id in _smokeVolumes.Keys.Where(id => !activeIds.Contains(id)).ToArray())
@@ -167,11 +171,6 @@ internal sealed class UtilityEffectPass : IDisposable
             return;
         }
 
-        EnsureInitialized();
-        var width = mainFramebuffer.Width;
-        var height = mainFramebuffer.Height;
-        EnsureDepthCopyTarget(width, height);
-
         // Save minimal GL state we modify.
         var prevDrawFbo = GL.GetInteger(GetPName.DrawFramebufferBinding);
         var prevReadFbo = GL.GetInteger(GetPName.ReadFramebufferBinding);
@@ -180,10 +179,20 @@ internal sealed class UtilityEffectPass : IDisposable
         var prevDepthTest = GL.IsEnabled(EnableCap.DepthTest);
         var prevCullFace = GL.IsEnabled(EnableCap.CullFace);
         var prevBlend = GL.IsEnabled(EnableCap.Blend);
+        var prevScissor = GL.IsEnabled(EnableCap.ScissorTest);
+        var prevTexture = GL.GetInteger(GetPName.ActiveTexture);
+        var srcRgb = GL.GetInteger(GetPName.BlendSrcRgb);
+        var dstRgb = GL.GetInteger(GetPName.BlendDstRgb);
+        var srcAlpha = GL.GetInteger(GetPName.BlendSrcAlpha);
+        var dstAlpha = GL.GetInteger(GetPName.BlendDstAlpha);
         GL.GetBoolean(GetPName.DepthWritemask, out var prevDepthWrite);
 
         try
         {
+            EnsureInitialized();
+            var width = mainFramebuffer.Width;
+            var height = mainFramebuffer.Height;
+            EnsureDepthCopyTarget(width, height);
             // Blit scene depth from mainFramebuffer (handles MSAA 0/2/4/8 cleanly).
             GL.BindFramebuffer(FramebufferTarget.ReadFramebuffer, mainFramebuffer.FboHandle);
             GL.BindFramebuffer(FramebufferTarget.DrawFramebuffer, _depthCopyFbo);
@@ -319,6 +328,8 @@ internal sealed class UtilityEffectPass : IDisposable
 
                 GL.BlendFunc(BlendingFactor.One, BlendingFactor.OneMinusSrcAlpha);
                 GL.UseProgram(_smokeProgram);
+                var range = ValveResourceFormat.Renderer.Renderer.DepthRange.Scene;
+                GL.Uniform2(GL.GetUniformLocation(_smokeProgram, "uDepthRange"), range.Near, range.Far);
                 SetMatrix4(_smokeProgram, "uInvViewProj", invViewProj);
                 GL.Uniform2(GL.GetUniformLocation(_smokeProgram, "uResolution"), resolution.X, resolution.Y);
                 GL.Uniform3(GL.GetUniformLocation(_smokeProgram, "uCamPos"), camPos.X, camPos.Y, camPos.Z);
@@ -331,7 +342,8 @@ internal sealed class UtilityEffectPass : IDisposable
 
                 foreach (var vol in sortedSmokes)
                 {
-                    if (vol.TextureId == 0 || vol.Fade <= 0.01f)
+                    if (vol.TextureId == 0 || vol.Fade <= 0.01f ||
+                        !camera.ViewFrustum.Intersects(new AABB(vol.BoundsMin, vol.BoundsMax)))
                     {
                         continue;
                     }
@@ -341,6 +353,7 @@ internal sealed class UtilityEffectPass : IDisposable
                     GL.Uniform3(GL.GetUniformLocation(_smokeProgram, "uBoundsMin"), vol.BoundsMin.X, vol.BoundsMin.Y, vol.BoundsMin.Z);
                     GL.Uniform3(GL.GetUniformLocation(_smokeProgram, "uBoundsMax"), vol.BoundsMax.X, vol.BoundsMax.Y, vol.BoundsMax.Z);
                     GL.Uniform1(GL.GetUniformLocation(_smokeProgram, "uFade"), vol.Fade);
+                    GL.Uniform1(GL.GetUniformLocation(_smokeProgram, "uAge"), vol.AgeSeconds);
                     GL.DrawArrays(PrimitiveType.Triangles, 0, 3);
                 }
             }
@@ -352,7 +365,10 @@ internal sealed class UtilityEffectPass : IDisposable
         }
         finally
         {
-            GL.ActiveTexture(TextureUnit.Texture0);
+            GL.ActiveTexture((TextureUnit)prevTexture);
+            GL.BlendFuncSeparate((BlendingFactorSrc)srcRgb, (BlendingFactorDest)dstRgb,
+                (BlendingFactorSrc)srcAlpha, (BlendingFactorDest)dstAlpha);
+            if (prevScissor) GL.Enable(EnableCap.ScissorTest);
             GL.BindVertexArray(prevVao);
             GL.UseProgram(prevProgram);
             GL.BindFramebuffer(FramebufferTarget.ReadFramebuffer, prevReadFbo);
@@ -693,6 +709,8 @@ internal sealed class UtilityEffectPass : IDisposable
         uniform vec3 uBoundsMin;
         uniform vec3 uBoundsMax;
         uniform float uFade;
+        uniform float uAge;
+        uniform vec2 uDepthRange;
         uniform sampler2D uDepthTex;
         uniform float uDepthZeroToOne;
         uniform sampler3D uVolumeTex;
@@ -744,6 +762,7 @@ internal sealed class UtilityEffectPass : IDisposable
                 return 0.0;
             }
             // Organic billowing displacement so voxel edges dissolve into natural smoke puffs.
+            worldPos -= vec3(2.0, 1.0, 9.0) * uAge;
             vec3 warp = vec3(
                 fbm3(worldPos * 0.015),
                 fbm3(worldPos * 0.015 + vec3(5.2, 1.3, 2.8)),
@@ -762,6 +781,8 @@ internal sealed class UtilityEffectPass : IDisposable
         void main() {
             vec2 ndc = vUv * 2.0 - 1.0;
             float sceneDepth = texture(uDepthTex, vUv).r;
+            // VRF reserves the outer depth intervals for sky and viewmodels.
+            sceneDepth = clamp((sceneDepth - uDepthRange.x) / (uDepthRange.y - uDepthRange.x), 0.0, 1.0);
 
             // Reverse-Z [0..1] depth reconstruction using VRF's projection.
             vec4 farPt = uInvViewProj * vec4(ndc, 0.0001, 1.0);
@@ -811,7 +832,8 @@ internal sealed class UtilityEffectPass : IDisposable
                 // CS2-style neutral warm-sunlit top / cool slate shadowed underside.
                 vec3 ambient = mix(vec3(0.38, 0.41, 0.45), vec3(0.60, 0.63, 0.67), smoothstep(0.0, 1.0, (p.z - uBoundsMin.z) / (uBoundsMax.z - uBoundsMin.z)));
                 vec3 sunLight = vec3(1.15, 1.11, 1.02) * lightTrans;
-                vec3 sampleColor = ambient + sunLight * 0.68;
+                float billow = fbm3(p * 0.035 - vec3(0.0, 0.0, uAge * 0.315));
+                vec3 sampleColor = ambient * (0.45 + billow) + sunLight * 0.68;
 
                 float alpha = 1.0 - exp(-dens * stepLen * 0.055);
                 accumColor += transmittance * sampleColor * alpha;
@@ -826,7 +848,7 @@ internal sealed class UtilityEffectPass : IDisposable
             if (finalAlpha <= 0.004) {
                 discard;
             }
-            fragColor = vec4(accumColor, finalAlpha);
+            fragColor = vec4(accumColor * 0.105, finalAlpha);
         }
         """;
 
