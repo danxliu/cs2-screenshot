@@ -354,7 +354,9 @@ public sealed class HeadlessRenderSession : IDisposable
         {
             foreach (var particle in hiddenParticles) particle.Visible = false;
             _rendererContext.ShaderLoader.LinkLoadedShaders();
+            if (DiagEnabled) LogWorldPlayerDiagnostics("before-update", snapshot.OtherPlayers);
             _renderer.Update(updateContext);
+            if (DiagEnabled) LogWorldPlayerDiagnostics("after-update", snapshot.OtherPlayers);
             SyncViewmodelWeaponBone(updateContext);
             _scene.UpdateBuffers();
 
@@ -534,7 +536,12 @@ public sealed class HeadlessRenderSession : IDisposable
                             * Matrix4x4.CreateTranslation(player.Position);
             try
             {
-                _worldPlayers.Upsert(player.ControllerEntityId, appearance.CharacterModelPath, transform, weaponPath);
+                _worldPlayers.Upsert(
+                    player.ControllerEntityId,
+                    appearance.CharacterModelPath,
+                    transform,
+                    weaponPath,
+                    onWarning: warnings.Add);
             }
             catch (Exception ex) when (ex is InvalidOperationException or FileNotFoundException)
             {
@@ -616,6 +623,16 @@ public sealed class HeadlessRenderSession : IDisposable
                 if (clip.SecondaryAnimations.Length > 0)
                 {
                     var secClip = clip.SecondaryAnimations[0];
+                    var secSkel = NormalizeSkeletonName(secClip.SkeletonName);
+                    var wpnSkel = NormalizeSkeletonName(weaponModel.Skeleton.Name);
+                    if (!string.IsNullOrEmpty(secSkel) && !string.IsNullOrEmpty(wpnSkel)
+                        && !string.Equals(secSkel, wpnSkel, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var msg = $"Viewmodel secondary clip '{secClip.Name}' skeleton '{secClip.SkeletonName}' does not match weapon skeleton '{weaponModel.Skeleton.Name}'.";
+                        warnings.Add(msg);
+                        _logger.LogWarning("{Message}", msg);
+                        Console.Error.WriteLine($"[cs2shot] {msg}");
+                    }
                     _vmWeaponNode.LoadAnimationClip(secClip);
                     _vmWeaponNode.SetAnimationByName(secClip.Name, 0f, true);
                     _vmWeaponNode.AnimationController.IsPaused = false;
@@ -640,6 +657,94 @@ public sealed class HeadlessRenderSession : IDisposable
             _vmWeaponNode.LayerEnabled, _vmWeaponNode.LocalBoundingBox);
 
         _loadedVmKey = vmKey;
+    }
+
+    private static readonly bool DiagEnabled =
+        string.Equals(Environment.GetEnvironmentVariable("CS2SHOT_DIAG"), "1", StringComparison.Ordinal);
+
+    private void LogWorldPlayerDiagnostics(string stage, IReadOnlyList<PlayerSnapshot> players)
+    {
+        if (_worldPlayers is null)
+        {
+            return;
+        }
+
+        var posById = players.ToDictionary(p => p.ControllerEntityId, p => p.Position.Z);
+        foreach (var (entityId, modelPath, character, weapon, attachment) in _worldPlayers.GetDiagnosticSnapshots())
+        {
+            posById.TryGetValue(entityId, out var playerPosZ);
+            var footLZ = TryGetBoneZ(character, "foot_L");
+            var footRZ = TryGetBoneZ(character, "foot_R");
+            var weaponInfo = weapon is null
+                ? "weapon=none"
+                : $"weaponVis={weapon.Visible} meshes={weapon.RenderableMeshes.Count} attach='{attachment}' " +
+                  $"attachPos={character.GetChildFrame(attachment).Translation} weaponPos={weapon.Transform.Translation}";
+            Console.Error.WriteLine(
+                $"[cs2shot:{stage}] player={entityId} model='{modelPath}' playerZ={playerPosZ:F2} " +
+                $"bboxMinZ={character.LocalBoundingBox.Min.Z:F2} footL_Z={footLZ?.ToString("F2") ?? "n/a"} " +
+                $"footR_Z={footRZ?.ToString("F2") ?? "n/a"} m43={character.Transform.M43:F2} {weaponInfo}");
+        }
+    }
+
+    private static float? TryGetBoneZ(ModelSceneNode model, string boneName)
+    {
+        var index = model.AnimationController.Skeleton.GetBoneIndex(boneName);
+        if (index >= 0 && index < model.AnimationController.Pose.Length)
+        {
+            return model.AnimationController.Pose[index].Translation.Z;
+        }
+
+        return null;
+    }
+
+    private static string NormalizeSkeletonName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return string.Empty;
+        }
+
+        var normalized = name.Trim().Replace('\\', '/');
+        var slash = normalized.LastIndexOf('/');
+        if (slash >= 0)
+        {
+            normalized = normalized[(slash + 1)..];
+        }
+
+        if (normalized.EndsWith("_c", StringComparison.OrdinalIgnoreCase))
+        {
+            normalized = normalized[..^2];
+        }
+
+        if (normalized.EndsWith(".vmdl", StringComparison.OrdinalIgnoreCase))
+        {
+            normalized = normalized[..^5];
+        }
+        else if (normalized.EndsWith(".vnmskel", StringComparison.OrdinalIgnoreCase))
+        {
+            normalized = normalized[..^8];
+        }
+
+        foreach (var prefix in new[]
+        {
+            "weapon_pist_",
+            "weapon_rif_",
+            "weapon_smg_",
+            "weapon_mach_",
+            "weapon_shot_",
+            "weapon_snip_",
+            "weapon_eq_",
+            "weapon_",
+        })
+        {
+            if (normalized.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                normalized = normalized[prefix.Length..];
+                break;
+            }
+        }
+
+        return normalized;
     }
 
     private static string StripCompiledSuffix(string path) =>

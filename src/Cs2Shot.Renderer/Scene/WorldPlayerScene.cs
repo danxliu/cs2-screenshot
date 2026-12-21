@@ -14,6 +14,8 @@ namespace Cs2Shot.Renderer.Scene;
 public sealed class WorldPlayerScene : IDisposable
 {
     private const string RightHandWeaponAttachment = "weapon_hand_R";
+    private static readonly bool DiagEnabled =
+        string.Equals(Environment.GetEnvironmentVariable("CS2SHOT_DIAG"), "1", StringComparison.Ordinal);
 
     private readonly ValveResourceFormat.Renderer.Scene _scene;
     private readonly Dictionary<int, PlayerNodes> _players = [];
@@ -41,12 +43,14 @@ public sealed class WorldPlayerScene : IDisposable
     /// <param name="transform">The character's world transform in VRF matrix conventions, with translation at the player's feet/origin.</param>
     /// <param name="weaponModelPath">An optional weapon model resource path.</param>
     /// <param name="visible">Whether the player models should be rendered.</param>
+    /// <param name="onWarning">Optional callback invoked when a non-fatal warning occurs (e.g. weapon load/attachment failure).</param>
     public void Upsert(
         int playerEntityId,
         string modelPath,
         Matrix4x4 transform,
         string? weaponModelPath = null,
-        bool visible = true)
+        bool visible = true,
+        Action<string>? onWarning = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(modelPath);
@@ -56,7 +60,7 @@ public sealed class WorldPlayerScene : IDisposable
             && PathsMatch(current.ModelPath, modelPath)
             && PathsMatch(current.WeaponModelPath, effectiveWeaponModelPath))
         {
-            current.Character.Transform = AlignModelFeetToOrigin(transform, current.Character.LocalBoundingBox.Min.Z);
+            current.Character.Transform = transform;
             current.Character.Visible = visible;
             if (current.Weapon is not null)
             {
@@ -68,8 +72,9 @@ public sealed class WorldPlayerScene : IDisposable
 
         var character = CreateModelNode(modelPath, transform, visible);
         StartEmbeddedAnimation(character);
-        character.Transform = AlignModelFeetToOrigin(transform, character.LocalBoundingBox.Min.Z);
+        character.Transform = transform;
         ModelSceneNode? weapon = null;
+        string? resolvedAttachment = null;
 
         if (effectiveWeaponModelPath is not null)
         {
@@ -77,17 +82,44 @@ public sealed class WorldPlayerScene : IDisposable
             try
             {
                 candidate = CreateModelNode(effectiveWeaponModelPath, transform, visible);
-                if (!character.HasAttachmentOrBone(RightHandWeaponAttachment))
+                resolvedAttachment = ResolveRightHandAttachment(character);
+                if (resolvedAttachment is null)
                 {
-                    throw new InvalidOperationException($"Player model '{modelPath}' has no right-hand weapon attachment.");
+                    var attachmentKeys = character.Attachments.Count > 0
+                        ? string.Join(", ", character.Attachments.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
+                        : "<none>";
+                    var handOrWeaponBones = character.AnimationController.Skeleton.Bones
+                        .Select(b => b.Name)
+                        .Where(n => n.Contains("weapon", StringComparison.OrdinalIgnoreCase)
+                                 || n.Contains("hand", StringComparison.OrdinalIgnoreCase))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .OrderBy(n => n, StringComparer.OrdinalIgnoreCase);
+                    var boneSummary = string.Join(", ", handOrWeaponBones);
+                    throw new InvalidOperationException(
+                        $"Player model '{modelPath}' has no '{RightHandWeaponAttachment}' attachment or bone. " +
+                        $"Attachments: [{attachmentKeys}]; hand/weapon bones: [{(string.IsNullOrEmpty(boneSummary) ? "<none>" : boneSummary)}].");
                 }
 
-                character.AttachNode(candidate, RightHandWeaponAttachment);
+                character.AttachNode(candidate, resolvedAttachment);
                 weapon = candidate;
+                if (DiagEnabled)
+                {
+                    var attachFrame = character.GetChildFrame(resolvedAttachment);
+                    Console.Error.WriteLine(
+                        $"[cs2shot] World weapon attached: player={playerEntityId} model='{modelPath}' weapon='{effectiveWeaponModelPath}' " +
+                        $"attachment='{resolvedAttachment}' visible={weapon.Visible} meshes={weapon.RenderableMeshes.Count} " +
+                        $"attachPos={attachFrame.Translation} weaponPos={weapon.Transform.Translation}");
+                }
             }
-            catch
+            catch (Exception ex)
             {
                 candidate?.Delete();
+                var warning = $"Could not load/attach world weapon '{effectiveWeaponModelPath}' on '{modelPath}': {ex.GetType().Name}: {ex.Message}";
+                onWarning?.Invoke(warning);
+                if (DiagEnabled)
+                {
+                    Console.Error.WriteLine($"[cs2shot] {warning}");
+                }
             }
         }
 
@@ -117,8 +149,11 @@ public sealed class WorldPlayerScene : IDisposable
             RemoveNodes(current);
         }
 
-        _players[playerEntityId] = new PlayerNodes(modelPath, effectiveWeaponModelPath, character, weapon);
+        _players[playerEntityId] = new PlayerNodes(modelPath, effectiveWeaponModelPath, character, weapon, resolvedAttachment);
     }
+
+    internal IReadOnlyList<(int EntityId, string ModelPath, ModelSceneNode Character, ModelSceneNode? Weapon, string? AttachmentName)> GetDiagnosticSnapshots() =>
+        _players.Select(kvp => (kvp.Key, kvp.Value.ModelPath, kvp.Value.Character, kvp.Value.Weapon, kvp.Value.AttachmentName)).ToArray();
 
     /// <summary>Removes managed players whose entity identifiers are not in <paramref name="activeEntityIds"/>.</summary>
     public void RemoveMissing(ISet<int> activeEntityIds)
@@ -220,13 +255,31 @@ public sealed class WorldPlayerScene : IDisposable
         player.Character.Delete();
     }
 
-    private static Matrix4x4 AlignModelFeetToOrigin(Matrix4x4 transform, float modelMinimumZ)
+    private static string? ResolveRightHandAttachment(ModelSceneNode character)
     {
-        // VRF's LocalBoundingBox is in model space and Transform places that space in the world.
-        // Player snapshots locate the feet/origin, so lift/lower the model by its own lowest bound.
-        // Modifying only world Z preserves the supplied yaw (and any other rotation components).
-        transform.M43 -= modelMinimumZ;
-        return transform;
+        foreach (var key in character.Attachments.Keys)
+        {
+            if (string.Equals(key, RightHandWeaponAttachment, StringComparison.OrdinalIgnoreCase))
+            {
+                return key;
+            }
+        }
+
+        if (character.AnimationController.Skeleton.GetBoneIndex(RightHandWeaponAttachment) != -1)
+        {
+            return RightHandWeaponAttachment;
+        }
+
+        foreach (var key in character.Attachments.Keys)
+        {
+            if (key.Contains("weapon_hand", StringComparison.OrdinalIgnoreCase)
+                && key.EndsWith("_R", StringComparison.OrdinalIgnoreCase))
+            {
+                return key;
+            }
+        }
+
+        return null;
     }
 
     private static string StripCompiledSuffix(string path) =>
@@ -239,5 +292,6 @@ public sealed class WorldPlayerScene : IDisposable
         string ModelPath,
         string? WeaponModelPath,
         ModelSceneNode Character,
-        ModelSceneNode? Weapon);
+        ModelSceneNode? Weapon,
+        string? AttachmentName);
 }

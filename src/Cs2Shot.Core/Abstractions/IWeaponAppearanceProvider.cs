@@ -127,7 +127,7 @@ public sealed class DefaultWeaponAppearanceProvider : IWeaponAppearanceProvider
                 null),
             ["weapon_usp_silencer"] = (
                 "animation/anims/viewmodel/pistol/_default_pistol/idle_pistol.vnmclip_c",
-                "animation/anims/viewmodel/pistol/_default_pistol/draw_pistol.vnmclip_c",
+                "animation/anims/viewmodel/pistol/_default_pistol/draw_silenced_pistol.vnmclip_c",
                 "animation/anims/viewmodel/pistol/_default_pistol/lookat01_pistol.vnmclip_c",
                 null),
             ["weapon_glock"] = (
@@ -149,6 +149,31 @@ public sealed class DefaultWeaponAppearanceProvider : IWeaponAppearanceProvider
                 "animation/anims/viewmodel/pistol/pistol_tec9/idle_tec9.vnmclip_c",
                 "animation/anims/viewmodel/pistol/pistol_tec9/draw_tec9.vnmclip_c",
                 "animation/anims/viewmodel/pistol/pistol_tec9/lookat01_tec9.vnmclip_c",
+                null),
+            ["weapon_hkp2000"] = (
+                "animation/anims/viewmodel/pistol/pistol_hkp2000/idle_hkp.vnmclip_c",
+                "animation/anims/viewmodel/pistol/pistol_hkp2000/draw_hkp.vnmclip_c",
+                "animation/anims/viewmodel/pistol/pistol_hkp2000/lookat01_hkp.vnmclip_c",
+                null),
+            ["weapon_cz75a"] = (
+                "animation/anims/viewmodel/pistol/pistol_cz75a/idle_cz75a.vnmclip_c",
+                "animation/anims/viewmodel/pistol/pistol_cz75a/draw_cz75a.vnmclip_c",
+                "animation/anims/viewmodel/pistol/pistol_cz75a/lookat01_cz75a.vnmclip_c",
+                null),
+            ["weapon_elite"] = (
+                "animation/anims/viewmodel/pistol/pistol_elite/idle_elite.vnmclip_c",
+                "animation/anims/viewmodel/pistol/pistol_elite/draw_elite.vnmclip_c",
+                "animation/anims/viewmodel/pistol/pistol_elite/lookat01_elite.vnmclip_c",
+                null),
+            ["weapon_revolver"] = (
+                "animation/anims/viewmodel/pistol/pistol_revolver/idle_revolver.vnmclip_c",
+                "animation/anims/viewmodel/pistol/pistol_revolver/draw_revolver.vnmclip_c",
+                "animation/anims/viewmodel/pistol/pistol_revolver/lookat01_revolver.vnmclip_c",
+                null),
+            ["weapon_taser"] = (
+                "animation/anims/viewmodel/pistol/pistol_taser/idle_taser.vnmclip_c",
+                "animation/anims/viewmodel/pistol/pistol_taser/draw_taser.vnmclip_c",
+                "animation/anims/viewmodel/pistol/pistol_taser/lookat01_taser.vnmclip_c",
                 null),
             ["weapon_smokegrenade"] = (
                 "animation/anims/viewmodel/grenade/grenade_smokegrenade/idle_smoke.vnmclip_c",
