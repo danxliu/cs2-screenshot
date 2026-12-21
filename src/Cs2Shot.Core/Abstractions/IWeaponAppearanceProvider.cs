@@ -244,7 +244,9 @@ public sealed class DefaultWeaponAppearanceProvider : IWeaponAppearanceProvider
             };
         }
 
-        var isPistol = key is "weapon_deagle" or "weapon_usp_silencer" or "weapon_glock" or "weapon_p250" or "weapon_fiveseven" or "weapon_tec9";
+        var isPistol = key is "weapon_deagle" or "weapon_usp_silencer" or "weapon_hkp2000"
+            or "weapon_glock" or "weapon_p250" or "weapon_fiveseven" or "weapon_tec9"
+            or "weapon_cz75a" or "weapon_revolver" or "weapon_elite";
         var prefix = isPistol
             ? "animation/anims/viewmodel/pistol/_default_pistol/"
             : "animation/anims/viewmodel/rifle/_default_rifle/";
