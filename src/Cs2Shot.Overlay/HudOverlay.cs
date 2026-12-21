@@ -5,6 +5,21 @@ namespace Cs2Shot.Overlay;
 
 public static class HudOverlay
 {
+    public static void DrawBuildWatermark(SKCanvas canvas, int width, int height, string label)
+    {
+        using var font = new SKFont(SKTypeface.Default, Math.Max(10f, height / 54f));
+        using var paint = new SKPaint { IsAntialias = true, Color = new SKColor(0, 0, 0, 165) };
+        var padding = font.Size * 0.4f;
+        var boxWidth = font.MeasureText(label) + padding * 2;
+        var boxHeight = font.Size + padding * 2;
+        using var restore = new SKAutoCanvasRestore(canvas);
+        canvas.Translate(width, 0);
+        canvas.Scale(Math.Min(1f, Math.Min(width / (boxWidth + padding), height / (boxHeight + padding))));
+        canvas.DrawRect(-boxWidth - padding, padding, boxWidth, boxHeight, paint);
+        paint.Color = SKColors.White;
+        canvas.DrawText(label, -padding * 2, font.Size + padding * 1.75f, SKTextAlign.Right, font, paint);
+    }
+
     public static void DrawFlashOverlay(SKCanvas canvas, int width, int height, float flashAlpha)
     {
         var clamped = Math.Clamp(flashAlpha, 0.0f, 1.0f);

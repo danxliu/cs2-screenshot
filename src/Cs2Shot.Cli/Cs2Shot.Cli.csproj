@@ -12,6 +12,20 @@
     <ProjectReference Include="..\Cs2Shot.Parity\Cs2Shot.Parity.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Cs2Shot.Tests" />
     <PackageReference Include="Spectre.Console.Cli" />
   </ItemGroup>
+  <Target Name="RecordBuildState" BeforeTargets="GetAssemblyAttributes" DependsOnTargets="InitializeSourceControlInformation">
+    <Exec Command="git status --porcelain -- src Directory.Build.props Directory.Packages.props"
+          WorkingDirectory="$(MSBuildProjectDirectory)/../.." Condition="'$(SourceRevisionId)' != ''"
+          ConsoleToMSBuild="true" StandardOutputImportance="Low" IgnoreExitCode="true">
+      <Output TaskParameter="ConsoleOutput" ItemName="ModifiedSource" />
+      <Output TaskParameter="ExitCode" PropertyName="GitStatusExitCode" />
+    </Exec>
+    <ItemGroup>
+      <AssemblyMetadata Include="BuildCommit" Value="$(SourceRevisionId)" />
+      <AssemblyMetadata Include="BuildDirty" Value="true" Condition="'$(GitStatusExitCode)' == '0' and '@(ModifiedSource)' != ''" />
+      <AssemblyMetadata Include="BuildDirty" Value="false" Condition="'$(GitStatusExitCode)' == '0' and '@(ModifiedSource)' == ''" />
+    </ItemGroup>
+  </Target>
 </Project>

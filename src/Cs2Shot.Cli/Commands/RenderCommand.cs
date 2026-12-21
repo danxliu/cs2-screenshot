@@ -180,6 +180,10 @@ public sealed class RenderSettings : CommandSettings
     [CommandOption("--no-particles")]
     public bool NoParticles { get; init; }
 
+    [CommandOption("--debug-watermark")]
+    [Description("Stamp the build commit in the upper-right corner.")]
+    public bool DebugWatermark { get; init; }
+
     [CommandOption("--sidecar")]
     [Description("Write JSON metadata sidecar next to the output image.")]
     public bool Sidecar { get; init; }
@@ -282,7 +286,7 @@ public sealed class RenderCommand : AsyncCommand<RenderSettings>
         var frame = session.RenderFrame(snapshot, quality, layers, width, height);
         if (settings.Verbose) Console.Error.WriteLine($"3D sky: {frame.Skybox}");
 
-        SaveComposited(frame, snapshot, crosshair, layers, settings.Out, format, settings.Quality, settings.Sidecar);
+        SaveComposited(frame, snapshot, crosshair, layers, settings.Out, format, settings.Quality, settings.Sidecar, settings.DebugWatermark);
 
         foreach (var warn in frame.Warnings)
         {
@@ -303,7 +307,8 @@ public sealed class RenderCommand : AsyncCommand<RenderSettings>
         string outputPath,
         OutputFormat format,
         int quality,
-        bool writeSidecar)
+        bool writeSidecar,
+        bool debugWatermark)
     {
         using var bitmap = frame.BottomUp
             ? ImageEncoder.FromRgbaBottomUp(frame.RgbaPixels, frame.Width, frame.Height)
@@ -325,6 +330,10 @@ public sealed class RenderCommand : AsyncCommand<RenderSettings>
             {
                 HudOverlay.DrawMinimalHud(canvas, frame.Width, frame.Height, snapshot);
             }
+            if (debugWatermark)
+            {
+                HudOverlay.DrawBuildWatermark(canvas, frame.Width, frame.Height, BuildInfo.Label);
+            }
         }
 
         ImageEncoder.Save(bitmap, outputPath, format, quality);
@@ -335,6 +344,9 @@ public sealed class RenderCommand : AsyncCommand<RenderSettings>
             var meta = new
             {
                 map = snapshot.MapName,
+                buildCommit = BuildInfo.Commit,
+                buildDirty = BuildInfo.Dirty,
+                debugWatermark,
                 skybox = frame.Skybox,
                 tick = snapshot.Tick,
                 player = snapshot.PlayerName,

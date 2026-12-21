@@ -25,6 +25,10 @@ public sealed class BatchSettings : CommandSettings
     [CommandOption("--benchmark")]
     [Description("Print per-shot cold/warm timing summary.")]
     public bool Benchmark { get; init; }
+
+    [CommandOption("--debug-watermark")]
+    [Description("Stamp the build commit on every frame.")]
+    public bool DebugWatermark { get; init; }
 }
 
 public sealed class BatchCommand : AsyncCommand<BatchSettings>
@@ -103,7 +107,10 @@ public sealed class BatchCommand : AsyncCommand<BatchSettings>
                 outPath,
                 req.Output.Format,
                 req.Output.Quality,
-                req.Output.WriteMetadataSidecar);
+                req.Output.WriteMetadataSidecar,
+                settings.DebugWatermark || req.Output.DebugWatermark);
+
+            foreach (var warning in frame.Warnings) Console.Error.WriteLine($"warn: {outPath}: {warning}");
 
             count++;
             totalRenderMs += frame.RenderTimeMs;

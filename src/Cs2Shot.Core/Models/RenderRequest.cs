@@ -139,6 +139,7 @@ public sealed record OutputSpec
     public OutputFormat Format { get; init; } = OutputFormat.Png;
     public int Quality { get; init; } = 92;
     public bool WriteMetadataSidecar { get; init; }
+    public bool DebugWatermark { get; init; }
 }
 
 public sealed record RenderRequest
