@@ -293,8 +293,11 @@ public sealed class HeadlessRenderSession : IDisposable
             RemoveViewmodelNodes();
         }
 
-        // Prepare HDR+D32FS8 MainFramebuffer (exact format expected by VRF's Postprocess & Reverse-Z depth)
-        var msaa = Math.Max(0, quality.MsaaSamples);
+        // Prepare HDR+D32FS8 MainFramebuffer (exact format expected by VRF's Postprocess & Reverse-Z depth).
+        // VRF's post-processing always resolves the scene through a sampler2DMS compute shader, so the
+        // main framebuffer must be a multisample texture even when MSAA is disabled; 1 sample is the
+        // non-multisampled path. Passing 0 would create a Texture2D that the resolve reads as black.
+        var msaa = Math.Max(1, quality.MsaaSamples);
         if (_mainFramebuffer is null)
         {
             _mainFramebuffer = Framebuffer.Prepare(
