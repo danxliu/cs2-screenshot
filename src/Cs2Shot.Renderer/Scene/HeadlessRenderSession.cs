@@ -69,6 +69,7 @@ public sealed class HeadlessRenderSession : IDisposable
     private ModelSceneNode? _vmWeaponNode;
     private WorldPlayerScene? _worldPlayers;
     private UtilityScene? _utilityScene;
+    private DynamicObjectScene? _dynamicObjects;
     private readonly Dictionary<(int Buffer, nint Start, int Count, int Size), int> _mirroredIndices = [];
     private string? _loadedVmKey;
     private string? _loadedKey;
@@ -183,6 +184,7 @@ public sealed class HeadlessRenderSession : IDisposable
         _entitySystem = _renderer.EntitySystem;
         _worldPlayers = new WorldPlayerScene(_scene);
         _utilityScene = new UtilityScene(_scene);
+        _dynamicObjects = new DynamicObjectScene(_scene, _appearanceProvider);
 
         var mapPath = $"maps/{source.MapName}.vmap_c";
         var worldLoader = WorldLoader.LoadMap(mapPath, _scene, _entitySystem);
@@ -289,10 +291,12 @@ public sealed class HeadlessRenderSession : IDisposable
         if (layers.ShowUtility)
         {
             SyncUtility(snapshot.Utility, warnings);
+            SyncDynamicObjects(snapshot.Utility, warnings);
         }
         else
         {
             _utilityScene?.RemoveMissing(new HashSet<uint>(), new HashSet<uint>());
+            _dynamicObjects?.RemoveMissing(new HashSet<uint>());
         }
 
         // Prepare HDR+D32FS8 MainFramebuffer (exact format expected by VRF's Postprocess & Reverse-Z depth).
@@ -437,6 +441,23 @@ public sealed class HeadlessRenderSession : IDisposable
             renderer.Scenes.Any(s => s.WorldGroup == group));
         return new SkyboxDiagnostics(name == null ? null : name + ".vmap_c", loaded, camera, volume,
             renderer.Scenes.Count, renderer.Settings.ShowSkybox && hasView);
+    }
+
+    private void SyncDynamicObjects(UtilitySnapshot? utility, List<string> warnings)
+    {
+        if (_dynamicObjects is null || utility is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _dynamicObjects.Sync(utility);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+        {
+            warnings.Add($"Dynamic world objects could not be fully rendered: {ex.Message}");
+        }
     }
 
     private void SyncUtility(UtilitySnapshot? utility, List<string> warnings)
@@ -745,6 +766,8 @@ public sealed class HeadlessRenderSession : IDisposable
         _worldPlayers = null;
         _utilityScene?.Dispose();
         _utilityScene = null;
+        _dynamicObjects?.Dispose();
+        _dynamicObjects = null;
         _scene = null; // owned & disposed by _renderer
         _entitySystem = null;
 

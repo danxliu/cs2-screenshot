@@ -12,7 +12,7 @@ public sealed record FlashOverlayOptions
 {
     public bool ShowSymbol { get; init; } = true;
 
-    public float SymbolOpacity { get; init; } = 0.72f;
+    public float SymbolOpacity { get; init; } = 0.35f;
 
     public float SymbolScale { get; init; } = 0.16f;
 }
