@@ -32,7 +32,7 @@ cs2shot.exe render `
   --map de_mirage `
   --pos "1376 -304 -80" --origin eye --ang="0,-133,0" `
   --item weapon_ak47 --team t --viewmodel-fov 68 --viewmodel-offset "0 0 0" `
-  --crosshair "CSGO-zpstH-jozpK-AxiWq-GNC2a-pVnMC" `
+  --crosshair "CS499DOyymr6K7oR4kBcAZTsPPsWkRtRtz34ws8Zk5bq9f" `
   --show-hud true --sidecar --out mirage_ak47.png
 ```
 
@@ -66,8 +66,8 @@ cs2shot.exe inspect-demo match.dem
 cs2shot.exe render --demo match.dem --tick 48210 --player "PlayerName" --show-hud false --out clean.png
 cs2shot.exe render --demo match.dem --tick 48210 --player "PlayerName" --show-hud true  --out hud.png
 
-# Decode a crosshair share code (legacy-v1, legacy-v3, legacy-v4)
-cs2shot.exe decode-crosshair "CSGO-zpstH-jozpK-AxiWq-GNC2a-pVnMC"
+# Decode a current CS2 crosshair share code (CS... format)
+cs2shot.exe decode-crosshair "CS499DOyymr6K7oR4kBcAZTsPPsWkRtRtz34ws8Zk5bq9f"
 
 # List available maps
 cs2shot.exe maps
@@ -78,7 +78,7 @@ cs2shot.exe diff a.png b.png --heatmap diff.png
 
 ## Solution Structure
 
-- `src/Cs2Shot.Core` — request schema, CS2 camera/FOV math, `setpos_exact` parser, `CrosshairShareCode` encoder/decoder (`legacy-v1`/`v3`/`v4`), `IWeaponAppearanceProvider` extension point for future skins, `Cs2AssetResolver`, `AssetBundler` (RERL dependency-closure walker).
+- `src/Cs2Shot.Core` — request schema, CS2 camera/FOV math, `setpos_exact` parser, `CrosshairShareCode` encoder/decoder (current CS2 `CS...` format only), `IWeaponAppearanceProvider` extension point for future skins, `Cs2AssetResolver`, `AssetBundler` (RERL dependency-closure walker).
 - `src/Cs2Shot.Renderer` — hidden Win32/WGL OpenGL 4.6 context (`IGlContext`), `HeadlessRenderSession` wrapping `ValveResourceFormat.Renderer`, HDR+D32FS8 `MainFramebuffer` + post-processing resolve, CS2 first-person arms/weapon viewmodel pass with `wpn` bone sync & animgraph2 clip playback.
 - `src/Cs2Shot.Overlay` — `SkiaSharp` CS2 crosshair, full-viewport grenade lineup reticle, sniper scope overlay, flash fade, minimal HUD, PNG/JPEG/WebP encoder.
 - `src/Cs2Shot.Demo` — `DemoFile.Game.Cs` `.dem` state extractor (`IDemoStateProvider`).
@@ -98,7 +98,7 @@ dotnet publish src/Cs2Shot.Cli/Cs2Shot.Cli.csproj -c Release -r win-x64 --self-c
 
 ## Current v1 Scope & Roadmap
 
-- **v1 (implemented):** Windows WGL headless OpenGL, direct `.vpk` & pruned bundle rendering, CS2 maps/lightmaps/PBR/shadows/post-processing, CS2 first-person arms + weapon/grenade/knife viewmodels (`idle`/`draw`/`inspect`/`pullpin`, `viewmodel_fov`, `viewmodel_offset`, left-hand), `CSGO-...` crosshair share-code decoding (`legacy-v1`/`v3`/`v4`), grenade lineup reticle, sniper scope overlay, optional minimal HUD, `.dem` focal player POV extraction, JSONL batch mode, `cs2shot bundle`, `cs2shot diff` + VConsole2 client.
+- **v1 (implemented):** Windows WGL headless OpenGL, direct `.vpk` & pruned bundle rendering, CS2 maps/lightmaps/PBR/shadows/post-processing, CS2 first-person arms + weapon/grenade/knife viewmodels (`idle`/`draw`/`inspect`/`pullpin`, `viewmodel_fov`, `viewmodel_offset`, left-hand), current CS2 `CS...` crosshair share-code decoding and encoding, grenade lineup reticle, sniper scope overlay, optional minimal HUD, `.dem` focal player POV extraction, JSONL batch mode, `cs2shot bundle`, `cs2shot diff` + VConsole2 client.
 - **v1.1:** World player models (`--show-players`) and active smoke/molotov/projectile proxies (`--show-utility`) from demo snapshots.
 - **v1.2:** Weapon skins (`PaintKitAppearanceProvider` implementing `IWeaponAppearanceProvider` for paint kits, wear float, pattern seed, stickers).
 - **v1.3:** Linux headless `EglHeadlessContext` + optional HTTP/JSON warm daemon (`cs2shot serve`).
@@ -106,4 +106,4 @@ dotnet publish src/Cs2Shot.Cli/Cs2Shot.Cli.csproj -c Release -r win-x64 --self-c
 ## Known Limitations
 
 - `AssetBundler` currently misses a small set of optional/external assets (16 refs on `de_mirage`, e.g., `blue_noise_256` / `vpost` / prefab wires), causing minor contrast differences between full-CS2 and bundled renders.
-- `CrosshairShareCode` supports `CSGO-...` (`legacy-v1`, `legacy-v3`, `legacy-v4`); the newest dash-free `CS...` (`cs2-v1`) container is not yet implemented.
+- Crosshair share codes use only the current dash-free `CS...` (`cs2-v1`) container. Legacy `CSGO-...` codes are intentionally unsupported.

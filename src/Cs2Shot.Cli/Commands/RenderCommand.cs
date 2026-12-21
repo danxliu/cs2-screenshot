@@ -77,7 +77,7 @@ public sealed class RenderSettings : CommandSettings
     public int Zoom { get; init; }
 
     [CommandOption("--crosshair <CODE>")]
-    [Description("Crosshair share code (CSGO-xxxxx-...).")]
+    [Description("Current CS2 crosshair share code (CS... format).")]
     public string? CrosshairCode { get; init; }
 
     [CommandOption("--grenade-crosshair <MODE>")]

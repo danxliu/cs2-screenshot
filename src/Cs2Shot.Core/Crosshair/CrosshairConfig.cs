@@ -48,7 +48,7 @@ public sealed record CrosshairConfig
 
 public sealed record CrosshairSpec
 {
-    /// <summary>Optional CS2/CS:GO share code (e.g., CSGO-xxxxx-...).</summary>
+    /// <summary>Optional current CS2 share code (dash-free CS... format).</summary>
     public string? ShareCode { get; init; }
     public CrosshairConfig Config { get; init; } = new();
     public GrenadeReticleMode GrenadeReticle { get; init; } = GrenadeReticleMode.Auto;

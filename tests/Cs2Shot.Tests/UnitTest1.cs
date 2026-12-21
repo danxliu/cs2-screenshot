@@ -106,11 +106,15 @@ public sealed class CrosshairTests
             ColorG = 120,
             ColorB = 40,
             Alpha = 220,
-            UseAlpha = true
+            UseAlpha = true,
+            FollowRecoil = true,
+            ReferenceScreenHeight = 1440,
+            SniperWidth = 2
         };
 
         var code = CrosshairShareCode.Encode(input);
-        Assert.StartsWith("CSGO-", code);
+        Assert.StartsWith("CS", code);
+        Assert.Equal(46, code.Length);
 
         var decoded = CrosshairShareCode.Decode(code);
         Assert.Equal(input.Style, decoded.Style);
@@ -124,6 +128,21 @@ public sealed class CrosshairTests
         Assert.Equal(input.ColorG, decoded.ColorG);
         Assert.Equal(input.ColorB, decoded.ColorB);
         Assert.Equal(input.Alpha, decoded.Alpha);
+        Assert.Equal(input.FollowRecoil, decoded.FollowRecoil);
+        Assert.Equal(input.ReferenceScreenHeight, decoded.ReferenceScreenHeight);
+        Assert.Equal(input.SniperWidth, decoded.SniperWidth);
+    }
+
+    [Fact]
+    public void ShareCode_RejectsLegacyFormat()
+    {
+        Assert.Throws<FormatException>(() => CrosshairShareCode.Decode("CSGO-zpstH-jozpK-AxiWq-GNC2a-pVnMC"));
+    }
+
+    [Fact]
+    public void ShareCode_RejectsBase57Overflow()
+    {
+        Assert.Throws<FormatException>(() => CrosshairShareCode.Decode($"CS{new string('9', 44)}"));
     }
 
     [Fact]
@@ -131,7 +150,7 @@ public sealed class CrosshairTests
     {
         var code = CrosshairShareCode.Encode(new CrosshairConfig());
         var chars = code.ToCharArray();
-        chars[^1] = chars[^1] == 'A' ? 'B' : 'A';
+        chars[2] = chars[2] == 'A' ? 'B' : 'A';
         var tampered = new string(chars);
 
         Assert.Throws<FormatException>(() => CrosshairShareCode.Decode(tampered));
@@ -225,6 +244,7 @@ public sealed class CrosshairTests
                         Size = 2.0f,
                         Thickness = thickness,
                         Gap = -2.0f,
+                        ReferenceScreenHeight = 720,
                         DrawOutline = true,
                         OutlineThickness = 1.0f
                     },

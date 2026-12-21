@@ -1,29 +1,35 @@
+using System.Buffers.Binary;
 using System.Numerics;
 using System.Text.RegularExpressions;
 
 namespace Cs2Shot.Core.Crosshair;
 
 /// <summary>
-/// Encodes and decodes CS:GO / CS2 crosshair share codes ("CSGO-xxxxx-xxxxx-xxxxx-xxxxx-xxxxx"),
-/// supporting legacy-v1 (CS:GO + classic CS2), legacy-v3, and legacy-v4 (pixel-based CS2 Sept 2026+).
-/// Base-57 digits are encoded least-significant character first.
+/// Encodes and decodes the current CS2 crosshair share-code format:
+/// "CS" followed by 44 least-significant-digit-first base-57 characters.
 /// </summary>
 public static partial class CrosshairShareCode
 {
     private const string Dictionary = "ABCDEFGHJKLMNOPQRSTUVWXYZabcdefhijkmnopqrstuvwxyz23456789";
-    private const int PayloadByteLength = 18;
+    private const int PayloadByteLength = 32;
+    private const int EncodedBodyLength = 44;
 
     public static CrosshairConfig Decode(string shareCode)
     {
+        ArgumentNullException.ThrowIfNull(shareCode);
+
         var trimmed = shareCode.Trim();
-        if (!LegacyPattern().IsMatch(trimmed))
+        if (!CurrentPattern().IsMatch(trimmed))
         {
             throw new FormatException(
-                $"Unsupported or invalid crosshair share code '{shareCode}'. Expected 'CSGO-xxxxx-xxxxx-xxxxx-xxxxx-xxxxx'.");
+                $"Unsupported or invalid crosshair share code '{shareCode}'. Expected 'CS' followed by {EncodedBodyLength} base-57 characters.");
         }
 
-        var code = trimmed[5..].Replace("-", string.Empty, StringComparison.Ordinal);
-        var bytes = DecodeBase57LeastSignificantFirst(code, PayloadByteLength);
+        var bytes = DecodeBase57LeastSignificantFirst(trimmed[2..], PayloadByteLength);
+        if (bytes[1] != 1)
+        {
+            throw new FormatException($"Unsupported crosshair share code version byte: {bytes[1]}.");
+        }
 
         var expectedChecksum = bytes[0];
         var computedChecksum = ComputeChecksum(bytes);
@@ -33,95 +39,115 @@ public static partial class CrosshairShareCode
                 $"Crosshair share code checksum mismatch (expected 0x{expectedChecksum:X2}, got 0x{computedChecksum:X2}).");
         }
 
-        return bytes[1] switch
+        // Match CS2's normalization of decoded payloads.
+        var screenHeight = System.Math.Max(BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(2, 2)), (ushort)240);
+        bytes[2] = (byte)screenHeight;
+        bytes[3] = (byte)(screenHeight >> 8);
+        bytes[4] = (byte)((bytes[4] & 0xE0) | System.Math.Min(bytes[4] & 0x1F, 9));
+        bytes[13] = (byte)(System.Math.Min(bytes[13] & 0x3F, 32) | (System.Math.Min(bytes[13] >> 6, 2) << 6));
+
+        var gap = System.Math.Clamp(
+            BinaryPrimitives.ReadInt16LittleEndian(bytes.AsSpan(14, 2)),
+            (short)-3840,
+            (short)3840);
+        BinaryPrimitives.WriteInt16LittleEndian(bytes.AsSpan(14, 2), gap);
+
+        var dynamicOptions = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(18, 4));
+        dynamicOptions = (dynamicOptions & 0xF0000000)
+            | ClampPackedField(dynamicOptions, 0, 0x7F)
+            | (ClampPackedField(dynamicOptions, 7, 100) << 7)
+            | (ClampPackedField(dynamicOptions, 14, 70) << 14)
+            | (ClampPackedField(dynamicOptions, 21, 100) << 21);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(18, 4), dynamicOptions);
+        bytes[22] = System.Math.Min(bytes[22], (byte)190);
+
+        var outlineMode = bytes[13] >> 6;
+        return new CrosshairConfig
         {
-            1 => DecodeLegacyV1(bytes),
-            3 => DecodePixelCrosshair(bytes, isV4: false),
-            4 => DecodePixelCrosshair(bytes, isV4: true),
-            _ => throw new FormatException($"Unsupported crosshair share code version byte: {bytes[1]}.")
+            ReferenceScreenHeight = screenHeight,
+            Style = (CrosshairStyle)(bytes[4] & 0x1F),
+            FollowRecoil = (bytes[4] & 0x20) != 0,
+            Dot = (bytes[4] & 0x40) != 0,
+            TStyle = (bytes[4] & 0x80) != 0,
+            DrawOutline = outlineMode != 0,
+            OutlineThickness = outlineMode switch
+            {
+                0 => 0.0f,
+                1 => 1.0f,
+                _ => 0.5f
+            },
+            ColorIndex = 5,
+            ColorR = bytes[5],
+            ColorG = bytes[6],
+            ColorB = bytes[7],
+            Alpha = bytes[8],
+            SniperWidth = System.Math.Max(1, (int)MathF.Round(0.1f + bytes[22] * 0.01f)),
+            UseAlpha = true,
+            Thickness = bytes[13] & 0x3F,
+            Gap = gap,
+            Size = bytes[16] * 0.5f
         };
     }
 
     public static string Encode(CrosshairConfig config)
     {
+        ArgumentNullException.ThrowIfNull(config);
+
         var bytes = new byte[PayloadByteLength];
-        bytes[1] = 0x01;
-        bytes[2] = unchecked((byte)(sbyte)System.Math.Clamp(MathF.Round(config.Gap * 10.0f), -128, 127));
-        bytes[3] = (byte)System.Math.Clamp(MathF.Round(config.OutlineThickness * 2.0f), 0, 255);
-        bytes[4] = config.ColorR;
-        bytes[5] = config.ColorG;
-        bytes[6] = config.ColorB;
-        bytes[7] = config.Alpha;
-        bytes[8] = (byte)(config.FollowRecoil ? 0x80 : 0x00);
-        bytes[9] = unchecked((byte)(sbyte)System.Math.Clamp(MathF.Round(config.FixedCrosshairGap * 10.0f), -128, 127));
-        bytes[10] = (byte)((config.ColorIndex & 0b0000_0111) | (config.DrawOutline ? 0b0000_1000 : 0));
-        bytes[12] = (byte)System.Math.Clamp(MathF.Round(config.Thickness * 10.0f), 0, 255);
+        bytes[1] = 1;
+        BinaryPrimitives.WriteUInt16LittleEndian(
+            bytes.AsSpan(2, 2),
+            (ushort)System.Math.Clamp(config.ReferenceScreenHeight, 240, ushort.MaxValue));
 
-        byte flags = (byte)(((int)config.Style & 0b0000_0111) << 1);
-        if (config.Dot) flags |= 0b0001_0000;
-        if (config.UseWeaponValue) flags |= 0b0010_0000;
-        if (config.UseAlpha) flags |= 0b0100_0000;
-        if (config.TStyle) flags |= 0b1000_0000;
-        bytes[13] = flags;
-        bytes[14] = (byte)System.Math.Clamp(MathF.Round(config.Size * 10.0f), 0, 255);
+        var style = System.Math.Clamp((int)config.Style, 0, 9);
+        bytes[4] = (byte)style;
+        if (config.FollowRecoil) bytes[4] |= 0x20;
+        if (config.Dot) bytes[4] |= 0x40;
+        if (config.TStyle) bytes[4] |= 0x80;
 
+        // CS2 stores both the crosshair and outline RGBA values in the payload.
+        var (red, green, blue) = config.EffectiveRgb();
+        bytes[5] = red;
+        bytes[6] = green;
+        bytes[7] = blue;
+        bytes[8] = config.UseAlpha ? config.Alpha : (byte)255;
+        bytes[9] = 0;
+        bytes[10] = 0;
+        bytes[11] = 0;
+        bytes[12] = 255;
+
+        var outlineMode = !config.DrawOutline ? 0 : config.OutlineThickness < 0.75f ? 2 : 1;
+        var thickness = ToClampedByte(config.Thickness, 0, 32);
+        bytes[13] = (byte)(thickness | (outlineMode << 6));
+        BinaryPrimitives.WriteInt16LittleEndian(bytes.AsSpan(14, 2), (short)ToClampedInt(config.Gap, -3840, 3840));
+        bytes[16] = ToClampedByte(config.Size * 2.0f, 0, 255);
+        bytes[22] = ToClampedByte((config.SniperWidth - 0.1f) * 100.0f, 0, 190);
+
+        // The remaining newer CS2-only dynamic settings are not represented in CrosshairConfig.
+        // Their zero values are valid and are normalized by the game decoder.
         bytes[0] = ComputeChecksum(bytes);
-
-        var encoded = EncodeBase57LeastSignificantFirst(bytes, 25);
-        return $"CSGO-{encoded[0..5]}-{encoded[5..10]}-{encoded[10..15]}-{encoded[15..20]}-{encoded[20..25]}";
+        var encoded = EncodeBase57LeastSignificantFirst(bytes, EncodedBodyLength);
+        return $"CS{encoded}";
     }
 
-    private static CrosshairConfig DecodeLegacyV1(byte[] bytes)
+    private static uint ClampPackedField(uint value, int shift, uint maximum)
     {
-        var flags = bytes[13];
-        return new CrosshairConfig
-        {
-            Gap = unchecked((sbyte)bytes[2]) / 10.0f,
-            OutlineThickness = bytes[3] / 2.0f,
-            ColorR = bytes[4],
-            ColorG = bytes[5],
-            ColorB = bytes[6],
-            Alpha = bytes[7],
-            FollowRecoil = ((bytes[8] >> 4) & 8) == 8,
-            FixedCrosshairGap = unchecked((sbyte)bytes[9]) / 10.0f,
-            ColorIndex = bytes[10] & 0b0000_0111,
-            DrawOutline = (bytes[10] & 0b0000_1000) != 0,
-            Thickness = bytes[12] / 10.0f,
-            Dot = ((flags >> 4) & 1) == 1,
-            UseWeaponValue = ((flags >> 4) & 2) == 2,
-            UseAlpha = ((flags >> 4) & 4) == 4,
-            TStyle = ((flags >> 4) & 8) == 8,
-            Style = (CrosshairStyle)((flags & 0x0F) >> 1),
-            Size = bytes[14] / 10.0f
-        };
+        var field = (value >> shift) & 0x7F;
+        return System.Math.Min(field, maximum);
     }
 
-    private static CrosshairConfig DecodePixelCrosshair(byte[] bytes, bool isV4)
+    private static int ToClampedInt(float value, int minimum, int maximum)
     {
-        var bits = bytes[10] | (bytes[11] << 8) | (bytes[12] << 16) | (bytes[13] << 24);
-        var drawOutline = isV4 ? ((bytes[13] >> 4) & 3) != 0 : (bytes[2] & 0x20) == 0x20;
-        var screenHeight = bytes[14] | (bytes[15] << 8);
-
-        return new CrosshairConfig
+        if (!float.IsFinite(value))
         {
-            Style = (CrosshairStyle)(bytes[2] & 0x0F),
-            FollowRecoil = (bytes[2] & 0x10) == 0x10,
-            DrawOutline = drawOutline,
-            OutlineThickness = drawOutline ? 1.0f : 0.0f,
-            Dot = (bytes[2] & 0x40) == 0x40,
-            TStyle = (bytes[2] & 0x80) == 0x80,
-            ColorIndex = 5, // explicit RGB
-            ColorR = bytes[3],
-            ColorG = bytes[4],
-            ColorB = bytes[5],
-            Alpha = bytes[6],
-            UseAlpha = true,
-            Gap = bytes[7],
-            Size = bytes[8] * 0.5f,
-            Thickness = (bits >> 23) & 0x1F,
-            ReferenceScreenHeight = screenHeight > 0 ? screenHeight : 1080
-        };
+            throw new ArgumentOutOfRangeException(nameof(value), "Crosshair values must be finite.");
+        }
+
+        return (int)System.Math.Clamp(MathF.Round(value), minimum, maximum);
     }
+
+    private static byte ToClampedByte(float value, int minimum, int maximum) =>
+        (byte)ToClampedInt(value, minimum, maximum);
 
     private static byte ComputeChecksum(byte[] bytes)
     {
@@ -130,52 +156,53 @@ public static partial class CrosshairShareCode
         {
             sum += bytes[i];
         }
-        return (byte)(sum & 0xFF);
+
+        return (byte)sum;
     }
 
     private static byte[] DecodeBase57LeastSignificantFirst(string code, int byteLength)
     {
-        var big = BigInteger.Zero;
-        for (var i = code.Length - 1; i >= 0; i--)
+        var value = BigInteger.Zero;
+        foreach (var character in code.Reverse())
         {
-            var idx = Dictionary.IndexOf(code[i]);
-            if (idx < 0)
+            var digit = Dictionary.IndexOf(character);
+            if (digit < 0)
             {
-                throw new FormatException($"Invalid base-57 character '{code[i]}' in crosshair share code.");
+                throw new FormatException($"Invalid base-57 character '{character}' in crosshair share code.");
             }
-            big = big * Dictionary.Length + idx;
+
+            value = (value * Dictionary.Length) + digit;
         }
 
-        var raw = big.ToByteArray(isUnsigned: true, isBigEndian: true);
-        if (raw.Length == byteLength)
+        var raw = value.ToByteArray(isUnsigned: true, isBigEndian: true);
+        if (raw.Length > byteLength)
         {
-            return raw;
+            throw new FormatException("Crosshair share code value exceeds its 32-byte payload.");
         }
 
         var result = new byte[byteLength];
-        if (raw.Length < byteLength)
-        {
-            Array.Copy(raw, 0, result, byteLength - raw.Length, raw.Length);
-        }
-        else
-        {
-            Array.Copy(raw, raw.Length - byteLength, result, 0, byteLength);
-        }
+        raw.CopyTo(result, byteLength - raw.Length);
         return result;
     }
 
     private static string EncodeBase57LeastSignificantFirst(byte[] bytes, int charCount)
     {
-        var big = new BigInteger(bytes, isUnsigned: true, isBigEndian: true);
-        var chars = new char[charCount];
+        var value = new BigInteger(bytes, isUnsigned: true, isBigEndian: true);
+        var characters = new char[charCount];
         for (var i = 0; i < charCount; i++)
         {
-            big = BigInteger.DivRem(big, Dictionary.Length, out var rem);
-            chars[i] = Dictionary[(int)rem];
+            value = BigInteger.DivRem(value, Dictionary.Length, out var remainder);
+            characters[i] = Dictionary[(int)remainder];
         }
-        return new string(chars);
+
+        if (!value.IsZero)
+        {
+            throw new InvalidOperationException("Crosshair payload does not fit in the CS2 share-code format.");
+        }
+
+        return new string(characters);
     }
 
-    [GeneratedRegex(@"^CSGO(-[A-Za-z2-9]{5}){5}$")]
-    private static partial Regex LegacyPattern();
+    [GeneratedRegex(@"^CS[ABCDEFGHJKLMNOPQRSTUVWXYZabcdefhijkmnopqrstuvwxyz23456789]{44}$")]
+    private static partial Regex CurrentPattern();
 }

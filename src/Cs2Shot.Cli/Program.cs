@@ -14,7 +14,7 @@ app.Configure(config =>
     config.AddCommand<MapsCommand>("maps")
         .WithDescription("List available map VPKs in the CS2 directory or bundle.");
     config.AddCommand<DecodeCrosshairCommand>("decode-crosshair")
-        .WithDescription("Decode a CSGO-... crosshair share code to JSON.");
+        .WithDescription("Decode a current CS2 (CS...) crosshair share code to JSON.");
     config.AddCommand<InspectDemoCommand>("inspect-demo")
         .WithDescription("Print summary metadata and players for a CS2 .dem file.");
     config.AddCommand<DiffImagesCommand>("diff")

@@ -6,8 +6,6 @@ namespace Cs2Shot.Overlay;
 
 public static class CrosshairRenderer
 {
-    private const float ReferenceHeight = 720.0f;
-
     /// <summary>
     /// Draws the CS2 crosshair, authentic grenade lineup reticle (continuous center cross,
     /// no outline, ruler ticks & optional -5x..5x / -5y..5y axis labels), or sniper scope overlay
@@ -35,7 +33,8 @@ public static class CrosshairRenderer
             _ => false
         };
 
-        var scale = height / ReferenceHeight;
+        var referenceHeight = config.ReferenceScreenHeight > 0 ? config.ReferenceScreenHeight : 1080;
+        var scale = height / (float)referenceHeight;
         var (r, g, b) = config.EffectiveRgb();
         var alpha = config.UseAlpha ? config.Alpha : (byte)255;
         var fillColor = new SKColor(r, g, b, alpha);
@@ -43,7 +42,7 @@ public static class CrosshairRenderer
 
         var thickness = Math.Max(1, (int)MathF.Round(config.Thickness * scale));
         var length = Math.Max(0, (int)MathF.Round(config.Size * 2.0f * scale));
-        var gap = Math.Max(0, (int)MathF.Round((config.Gap + 4.0f) * scale));
+        var gap = Math.Max(0, (int)MathF.Round(config.Gap * scale));
         var outline = config.DrawOutline ? Math.Max(1, (int)MathF.Round(config.OutlineThickness)) : 0;
 
         // Symmetric center box [x0, x0 + thickness) x [y0, y0 + thickness)
