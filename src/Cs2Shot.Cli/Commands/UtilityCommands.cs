@@ -84,8 +84,8 @@ public sealed class DiffImagesCommand : Command<DiffImagesSettings>
 {
     public override int Execute(CommandContext context, DiffImagesSettings settings, CancellationToken cancellationToken)
     {
-        using var a = SKBitmap.Decode(settings.ImageA);
-        using var b = SKBitmap.Decode(settings.ImageB);
+        using var a = SKBitmap.Decode(settings.ImageA) ?? throw new InvalidDataException($"Cannot decode image '{settings.ImageA}'.");
+        using var b = SKBitmap.Decode(settings.ImageB) ?? throw new InvalidDataException($"Cannot decode image '{settings.ImageB}'.");
         var metrics = ImageDiff.Compare(a, b, settings.HeatmapPath);
         Console.WriteLine(JsonSerializer.Serialize(metrics, new JsonSerializerOptions { WriteIndented = true }));
         return 0;
