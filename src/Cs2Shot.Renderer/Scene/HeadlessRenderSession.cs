@@ -12,6 +12,7 @@ using ValveResourceFormat;
 using ValveResourceFormat.CompiledShader;
 using ValveResourceFormat.IO;
 using ValveResourceFormat.Renderer;
+using ValveResourceFormat.Renderer.Buffers;
 using ValveResourceFormat.Renderer.Entities;
 using ValveResourceFormat.Renderer.Materials;
 using ValveResourceFormat.Renderer.SceneNodes;
@@ -65,6 +66,7 @@ public sealed class HeadlessRenderSession : IDisposable
     private TextRenderer? _textRenderer;
     private ModelSceneNode? _vmArmsNode;
     private ModelSceneNode? _vmWeaponNode;
+    private readonly Dictionary<(int Buffer, nint Start, int Count, int Size), int> _mirroredIndices = [];
     private string? _loadedVmKey;
     private string? _loadedKey;
     private double _lastMapLoadMs;
@@ -263,9 +265,9 @@ public sealed class HeadlessRenderSession : IDisposable
             try
             {
                 var resolved = _appearanceProvider.Resolve(snapshot.Viewmodel);
-                activeViewmodel = resolved.WeaponModelPath;
-                EnsureViewmodelNodes(resolved, warnings);
+                EnsureViewmodelNodes(resolved, snapshot.Viewmodel.LeftHand, warnings);
                 UpdateViewmodelTransform(cam, snapshot.Viewmodel);
+                if (_vmWeaponNode != null) activeViewmodel = resolved.WeaponModelPath;
             }
             catch (Exception ex)
             {
@@ -422,14 +424,14 @@ public sealed class HeadlessRenderSession : IDisposable
             renderer.Scenes.Count, renderer.Settings.ShowSkybox && hasView);
     }
 
-    private void EnsureViewmodelNodes(ResolvedWeaponAppearance resolved, List<string> warnings)
+    private void EnsureViewmodelNodes(ResolvedWeaponAppearance resolved, bool leftHand, List<string> warnings)
     {
         if (_scene is null || _fileLoader is null)
         {
             return;
         }
 
-        var vmKey = $"{resolved.ArmsModelPath}|{resolved.WeaponModelPath}|{resolved.AnimationClipPath}";
+        var vmKey = $"{resolved.ArmsModelPath}|{resolved.WeaponModelPath}|{resolved.AnimationClipPath}|{leftHand}";
         if (string.Equals(_loadedVmKey, vmKey, StringComparison.OrdinalIgnoreCase)
             && _vmArmsNode is not null
             && _vmWeaponNode is not null)
@@ -472,6 +474,11 @@ public sealed class HeadlessRenderSession : IDisposable
 
         _scene.Add(_vmArmsNode, true);
         _scene.Add(_vmWeaponNode, true);
+        if (leftHand)
+        {
+            ReverseWinding(_vmArmsNode);
+            ReverseWinding(_vmWeaponNode);
+        }
 
         if (!string.IsNullOrWhiteSpace(resolved.AnimationClipPath))
         {
@@ -516,6 +523,32 @@ public sealed class HeadlessRenderSession : IDisposable
     private static string StripCompiledSuffix(string path) =>
         path.EndsWith("_c", StringComparison.OrdinalIgnoreCase) ? path[..^2] : path;
 
+    // Reflection reverses triangle winding. Use separate indices so shared world meshes keep their culling.
+    private void ReverseWinding(ModelSceneNode model)
+    {
+        foreach (var call in model.RenderableMeshes.SelectMany(mesh => mesh.DrawCalls))
+        {
+            if (call.PrimitiveType != PrimitiveType.Triangles || call.IndexCount == 0) continue;
+            var size = call.IndexSizeInBytes;
+            var key = (call.IndexBuffer.Handle, call.StartIndex, call.IndexCount, size);
+            if (!_mirroredIndices.TryGetValue(key, out var buffer))
+            {
+                var bytes = new byte[checked(call.IndexCount * size)];
+                GL.GetNamedBufferSubData(call.IndexBuffer.Handle, call.StartIndex, bytes.Length, bytes);
+                for (var i = 0; i < bytes.Length; i += 3 * size)
+                {
+                    for (var j = i; j < i + size; j++)
+                        (bytes[j], bytes[j + size]) = (bytes[j + size], bytes[j]);
+                }
+                buffer = GraphicsDevice.CreateBuffer<byte>("Mirrored viewmodel", bytes, BufferUsage.Static);
+                _mirroredIndices.Add(key, buffer);
+            }
+            call.IndexBuffer = new IndexDrawBuffer { Handle = buffer };
+            call.StartIndex = 0;
+            call.UpdateVertexArrayObject();
+        }
+    }
+
     private void UpdateViewmodelTransform(Camera cam, ViewmodelSpec spec)
     {
         if (_vmArmsNode is null)
@@ -547,8 +580,8 @@ public sealed class HeadlessRenderSession : IDisposable
         var upShift = -2.0f + spec.OffsetZ;
 
         var worldOffset = cam.Right * rightShift + cam.Forward * forwardShift + cam.Up * upShift;
-        var scale = spec.LeftHand ? new Vector3(-1f, 1f, 1f) : Vector3.One;
-        var transform = Matrix4x4.CreateScale(scale) * Matrix4x4.CreateFromQuaternion(vmRot);
+        var transform = Matrix4x4.CreateFromQuaternion(vmRot);
+        if (spec.LeftHand) transform *= Matrix4x4.CreateReflection(new Plane(cam.Right, 0));
         transform.Translation = cam.Location + worldOffset;
         _vmArmsNode.Transform = transform;
     }
@@ -615,6 +648,8 @@ public sealed class HeadlessRenderSession : IDisposable
 
         _rendererContext?.Dispose();
         _rendererContext = null;
+        foreach (var buffer in _mirroredIndices.Values) GL.DeleteBuffer(buffer);
+        _mirroredIndices.Clear();
 
         _fileLoader?.Dispose();
         _fileLoader = null;
