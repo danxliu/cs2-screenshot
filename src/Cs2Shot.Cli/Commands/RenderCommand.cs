@@ -14,7 +14,7 @@ using Spectre.Console.Cli;
 
 namespace Cs2Shot.Cli.Commands;
 
-public sealed class RenderSettings : CommandSettings
+public sealed class RenderSettings : DemoSelectionSettings
 {
     [CommandOption("-m|--map <MAP>")]
     [Description("Map name (e.g. de_mirage) or path to a .vpk file.")]
@@ -128,22 +128,6 @@ public sealed class RenderSettings : CommandSettings
     [Description("Path to a CS2 .dem replay file.")]
     public string? DemoPath { get; init; }
 
-    [CommandOption("--tick <TICK>")]
-    [Description("Demo tick to render.")]
-    public int? Tick { get; init; }
-
-    [CommandOption("--round <ROUND>")]
-    [Description("Demo round number (1-based) to render.")]
-    public int? Round { get; init; }
-
-    [CommandOption("--round-time <SEC>")]
-    [Description("Seconds after round freeze-end when using --round (default 15).")]
-    public float? RoundTime { get; init; }
-
-    [CommandOption("--player <PLAYER>")]
-    [Description("Player name, SteamID64, or zero-based slot when rendering from a demo.")]
-    public string? Player { get; init; }
-
     [CommandOption("--size <WxH>")]
     [Description("Output image size (default 1920x1080).")]
     public string Size { get; init; } = "1920x1080";
@@ -203,14 +187,7 @@ public sealed class RenderCommand : AsyncCommand<RenderSettings>
         if (!string.IsNullOrWhiteSpace(settings.DemoPath))
         {
             var extractor = new DemoStateExtractor();
-            snapshot = await extractor.ExtractSnapshotAsync(new DemoSelector
-            {
-                Path = settings.DemoPath,
-                Tick = settings.Tick,
-                Round = settings.Round,
-                RoundTimeSeconds = settings.RoundTime,
-                Player = settings.Player
-            }, cancellationToken);
+            snapshot = await extractor.ExtractSnapshotAsync(settings.SelectFrom(settings.DemoPath), cancellationToken);
 
             if (settings.Fov.HasValue)
             {
@@ -219,6 +196,9 @@ public sealed class RenderCommand : AsyncCommand<RenderSettings>
         }
         else
         {
+            if (settings.HasSelection)
+                throw new ArgumentException("Player and time selectors require --demo.");
+
             if (string.IsNullOrWhiteSpace(settings.Map))
             {
                 throw new ArgumentException("Either --map or --demo must be provided.");
@@ -349,7 +329,14 @@ public sealed class RenderCommand : AsyncCommand<RenderSettings>
                 debugWatermark,
                 skybox = frame.Skybox,
                 tick = snapshot.Tick,
+                requestedTick = snapshot.RequestedTick,
+                timeSeconds = snapshot.TimeSeconds,
+                round = snapshot.RoundNumber,
+                roundTimeSeconds = snapshot.RoundTimeSeconds,
+                phase = snapshot.Phase,
                 player = snapshot.PlayerName,
+                playerSlot = snapshot.FocalPlayer?.Slot,
+                steamId = snapshot.FocalPlayer?.SteamId.ToString(CultureInfo.InvariantCulture),
                 camera = snapshot.Camera,
                 viewmodel = snapshot.Viewmodel,
                 activeViewmodelPath = frame.ActiveViewmodelPath,

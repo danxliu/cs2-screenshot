@@ -1,17 +1,20 @@
 using System.Numerics;
-using Cs2Shot.Core.Models;
 
 namespace Cs2Shot.Core.Models;
 
 /// <summary>
 /// Normalized world/player state snapshot produced either from direct CLI parameters
-/// or from a demo parser (IDemoStateProvider). Keeps extra players & utility ready for v1.1.
+/// or from a demo parser (IDemoStateProvider).
 /// </summary>
 public sealed record RenderStateSnapshot
 {
     public required string MapName { get; init; }
+    public int? RequestedTick { get; init; }
     public int? Tick { get; init; }
+    public int? ServerTick { get; init; }
     public float? TickRate { get; init; }
+    public double? TimeSeconds => TickRate > 0 ? Tick / (double?)TickRate : null;
+    public string? Phase { get; init; }
     public int? RoundNumber { get; init; }
     public float? RoundTimeSeconds { get; init; }
 
@@ -26,20 +29,12 @@ public sealed record RenderStateSnapshot
     public int? AmmoReserve { get; init; }
     public float FlashAlpha { get; init; }
 
-    // Reserved for v1.1 scene-node injection:
-    public IReadOnlyList<WorldPlayerState> OtherPlayers { get; init; } = [];
-    public IReadOnlyList<ActiveUtilityState> ActiveUtility { get; init; } = [];
-}
+    public PlayerSnapshot? FocalPlayer { get; init; }
+    public IReadOnlyList<PlayerSnapshot> OtherPlayers { get; init; } = [];
+    public UtilitySnapshot? Utility { get; init; }
 
-public sealed record WorldPlayerState
-{
-    public required string Name { get; init; }
-    public TeamSide Team { get; init; }
-    public Vector3 Position { get; init; }
-    public float Pitch { get; init; }
-    public float Yaw { get; init; }
-    public float DuckAmount { get; init; }
-    public string? ActiveWeapon { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<ActiveUtilityState> ActiveUtility => Utility?.ActiveUtility ?? [];
 }
 
 public enum UtilityKind

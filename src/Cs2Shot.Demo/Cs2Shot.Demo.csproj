@@ -3,6 +3,7 @@
     <ProjectReference Include="..\Cs2Shot.Core\Cs2Shot.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Cs2Shot.Tests" />
     <PackageReference Include="DemoFile.Game.Cs" />
   </ItemGroup>
 </Project>

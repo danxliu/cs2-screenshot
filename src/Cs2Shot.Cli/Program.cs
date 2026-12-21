@@ -16,7 +16,7 @@ app.Configure(config =>
     config.AddCommand<DecodeCrosshairCommand>("decode-crosshair")
         .WithDescription("Decode a current CS2 (CS...) crosshair share code to JSON.");
     config.AddCommand<InspectDemoCommand>("inspect-demo")
-        .WithDescription("Print summary metadata and players for a CS2 .dem file.");
+        .WithDescription("Print a demo summary or a selected gameplay snapshot as JSON.");
     config.AddCommand<DiffImagesCommand>("diff")
         .WithDescription("Compare two screenshots (MAE, RMSE, PSNR, SSIM + optional heatmap).");
     config.AddCommand<FindAssetsCommand>("find-assets")

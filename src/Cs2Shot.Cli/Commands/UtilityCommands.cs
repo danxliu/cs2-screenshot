@@ -51,10 +51,14 @@ public sealed class DecodeCrosshairCommand : Command<DecodeCrosshairSettings>
     }
 }
 
-public sealed class InspectDemoSettings : CommandSettings
+public sealed class InspectDemoSettings : DemoSelectionSettings
 {
     [CommandArgument(0, "<DEMO>")]
     public required string DemoPath { get; init; }
+
+    [CommandOption("--snapshot")]
+    [Description("Print the full world state as JSON. Implied by player or time selection.")]
+    public bool Snapshot { get; init; }
 }
 
 public sealed class InspectDemoCommand : AsyncCommand<InspectDemoSettings>
@@ -62,6 +66,18 @@ public sealed class InspectDemoCommand : AsyncCommand<InspectDemoSettings>
     public override async Task<int> ExecuteAsync(CommandContext context, InspectDemoSettings settings, CancellationToken cancellationToken)
     {
         var extractor = new DemoStateExtractor();
+        if (settings.Snapshot || settings.HasSelection)
+        {
+            var snapshot = await extractor.ExtractSnapshotAsync(settings.SelectFrom(settings.DemoPath), cancellationToken);
+            Console.WriteLine(JsonSerializer.Serialize(snapshot, new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                IncludeFields = true,
+                Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() }
+            }));
+            return 0;
+        }
+
         var summary = await extractor.InspectAsync(settings.DemoPath, cancellationToken);
         Console.WriteLine(JsonSerializer.Serialize(summary, new JsonSerializerOptions { WriteIndented = true }));
         return 0;

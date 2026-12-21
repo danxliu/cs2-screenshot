@@ -115,6 +115,7 @@ public sealed record DemoSelector
 {
     public required string Path { get; init; }
     public int? Tick { get; init; }
+    public double? TimeSeconds { get; init; }
     public int? Round { get; init; }
     public float? RoundTimeSeconds { get; init; }
     public string? Player { get; init; }
