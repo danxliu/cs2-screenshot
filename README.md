@@ -9,7 +9,7 @@ Built on **`ValveResourceFormat.Renderer`** (MIT, OpenGL 4.6 via hidden Win32/WG
 | Metric | Value |
 | --- | --- |
 | Full CS2 `game/csgo` install | **63.27 GB** (`pak01`: 53.69 GB) |
-| Pruned `de_mirage` bundle (`--include-viewmodels`) | **2.39 GB** (96.2% smaller, 4,265 shared files) |
+| Mirage, Overpass and Shoots bundle (`--include-viewmodels`) | **5,458 MiB** (7,840 extracted shared files plus archives and settings) |
 | Cold map load + first frame (`de_mirage`, 1280×720) | **~1.7 s** load + **0.33–0.82 s** first frame |
 | Warm same-map render (`cs2shot batch`, 1280×720) | **18.7 ms** (no viewmodel) / **115.8 ms** (viewmodel switch) |
 | Warm same-map render (`cs2shot batch`, 1920×1080) | **23.4 ms** (~42 FPS) |
@@ -44,12 +44,35 @@ cs2shot.exe render `
   --item weapon_awp --zoom 1 --out dust2_scoped.png
 ```
 
+Both `setpos` and `setpos_exact` supply the player's feet position. Standing adds 64 units of eye height; `--stance crouching` adds 46. Use `--pos "x y z" --origin eye` for camera coordinates.
+
+`--fov` overrides the **vertical** field of view. Without that override, the AWP uses 90° at 4:3 for hipfire, 40° for `--zoom 1`, and 10° for `--zoom 2`, following [CS2's weapon data](https://github.com/SteamDatabase/GameTracking-CS2/blob/04d3e4a67ac60168d0e79594c69a2116bb3b7278/game/csgo/pak01_dir/scripts/weapons.vdata#L1484-L1487). Both scoped views hide the weapon and arms. The overlay uses a stationary reticle and approximates the lens shading. `--show-crosshair false` hides the entire overlay while keeping the zoom.
+
 > **Tip:** When passing negative pitch/yaw values, use `--ang="-25,-133,0"` (with `=` and commas) so CLI option parsing never treats `-25` as a flag.
+
+### Identify a build or check a skybox
+```powershell
+cs2shot.exe render --map de_mirage --pos "1376 -304 -80" --origin eye --ang="-18,-124.23,0" --debug-watermark --sidecar --out sky.png
+cs2shot.exe render --map de_mirage --pos "1376 -304 -80" --origin eye --ang="-18,-124.23,0" --no-sky --debug-watermark --sidecar --out no-sky.png
+```
+
+`--debug-watermark` stamps the executable's build commit in the upper right, independently of the HUD. It's off by default. Sidecars include `buildCommit` (full SHA or `unknown`), `buildDirty` (source/build files modified at build time, or `null` if unavailable) and `debugWatermark`. A dirty build can share its SHA with other builds that contain different local edits.
+
+Use `--verbose` or the sidecar's `skybox` section to inspect the prefab, camera and scene count. `PassSelected` is inferred from the renderer's active view state. The sky may be occluded at the current camera position. `--no-sky` disables the 3D sky pass; a background sky can remain. `--no-post-process` and `--no-particles` control post-processing and scene particles.
 
 ### Batch render (keeps each map warm in VRAM)
 ```powershell
 cs2shot.exe batch --input shots.jsonl --out-dir ./renders --benchmark
 ```
+
+Use `batch --debug-watermark` to stamp every frame, or `output.debugWatermark` per line. Example `shots.jsonl`:
+
+```jsonl
+{"map":"de_mirage","camera":{"position":{"X":1376,"Y":-304,"Z":-80},"origin":"Eye","pitch":-3.3,"yaw":-147},"viewmodel":{"item":"weapon_awp","zoomLevel":2},"quality":{"enableSkybox":true,"enablePostProcess":true,"enableParticles":true},"output":{"path":"zoom.png","writeMetadataSidecar":true}}
+{"demo":{"path":"match.dem","player":"0","tick":150},"viewmodel":{"leftHand":false},"output":{"path":"pov.png","debugWatermark":true}}
+```
+
+Demo requests inherit the recorded map, camera and supported viewmodel fields. Override the map, vertical FOV or individual viewmodel fields as needed. `--player` accepts a name, SteamID64 or zero-based slot. `--left-hand` and `--right-hand` override the recorded hand. Without `--tick` or `--round`, the renderer advances to tick 1000 or the end of a shorter recording.
 
 ### Create a minimal decoupled bundle (no 63 GB CS2 install needed at runtime)
 ```powershell
@@ -75,6 +98,8 @@ cs2shot.exe maps
 # Compare two screenshots (MAE, RMSE, PSNR, SSIM + optional diff heatmap)
 cs2shot.exe diff a.png b.png --heatmap diff.png
 ```
+
+`diff` computes luminance SSIM in Gaussian windows (11×11, σ=1.5, reduced for small images). Identical images have `"PsnrDb": "Infinity"`.
 
 ## Solution Structure
 
@@ -105,5 +130,5 @@ dotnet publish src/Cs2Shot.Cli/Cs2Shot.Cli.csproj -c Release -r win-x64 --self-c
 
 ## Known Limitations
 
-- `AssetBundler` currently misses a small set of optional/external assets (16 refs on `de_mirage`, e.g., `blue_noise_256` / `vpost` / prefab wires), causing minor contrast differences between full-CS2 and bundled renders.
+- Rebuild older bundles to include referenced sky archives, CS2 rendering settings, both teams and all supported viewmodel animation states. `bundle.json` lists unresolved `MissingReferences`. In the three-map test these were 212 bake-cache textures and 16 `.vgcxdata_c` references. Bundled and installed-asset renders can differ.
 - Crosshair share codes use only the current dash-free `CS...` (`cs2-v1`) container. Legacy `CSGO-...` codes are intentionally unsupported.

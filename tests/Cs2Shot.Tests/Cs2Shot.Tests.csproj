@@ -3,6 +3,7 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Cs2Shot.Cli\Cs2Shot.Cli.csproj" />
     <ProjectReference Include="..\..\src\Cs2Shot.Core\Cs2Shot.Core.csproj" />
     <ProjectReference Include="..\..\src\Cs2Shot.Overlay\Cs2Shot.Overlay.csproj" />
     <ProjectReference Include="..\..\src\Cs2Shot.Demo\Cs2Shot.Demo.csproj" />
