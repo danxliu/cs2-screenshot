@@ -1,0 +1,9 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\Cs2Shot.Core\Cs2Shot.Core.csproj" />
+    <ProjectReference Include="..\Cs2Shot.Overlay\Cs2Shot.Overlay.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="SkiaSharp" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,17 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>cs2shot</AssemblyName>
+    <RootNamespace>Cs2Shot.Cli</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Cs2Shot.Core\Cs2Shot.Core.csproj" />
+    <ProjectReference Include="..\Cs2Shot.Renderer\Cs2Shot.Renderer.csproj" />
+    <ProjectReference Include="..\Cs2Shot.Overlay\Cs2Shot.Overlay.csproj" />
+    <ProjectReference Include="..\Cs2Shot.Demo\Cs2Shot.Demo.csproj" />
+    <ProjectReference Include="..\Cs2Shot.Parity\Cs2Shot.Parity.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Spectre.Console.Cli" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,609 @@
+using System.Diagnostics;
+using System.Numerics;
+using Cs2Shot.Core.Abstractions;
+using Cs2Shot.Core.Assets;
+using Cs2Shot.Core.Math;
+using Cs2Shot.Core.Models;
+using Cs2Shot.Renderer.Context;
+using Microsoft.Extensions.Logging;
+using OpenTK.Graphics.OpenGL;
+using ValvePak;
+using ValveResourceFormat;
+using ValveResourceFormat.CompiledShader;
+using ValveResourceFormat.IO;
+using ValveResourceFormat.Renderer;
+using ValveResourceFormat.Renderer.Entities;
+using ValveResourceFormat.Renderer.Materials;
+using ValveResourceFormat.Renderer.SceneNodes;
+using ValveResourceFormat.Renderer.World;
+using ValveResourceFormat.ResourceTypes;
+using ValveResourceFormat.ResourceTypes.ModelAnimation;
+using VrfRenderer = ValveResourceFormat.Renderer.Renderer;
+
+namespace Cs2Shot.Renderer.Scene;
+
+public sealed record RenderedFrame
+{
+    public required byte[] RgbaPixels { get; init; }
+    public required int Width { get; init; }
+    public required int Height { get; init; }
+    public required bool BottomUp { get; init; }
+    public required double RenderTimeMs { get; init; }
+    public required double MapLoadTimeMs { get; init; }
+    public required string GlRenderer { get; init; }
+    public required string GlVersion { get; init; }
+    public string? ActiveViewmodelPath { get; init; }
+    public IReadOnlyList<string> Warnings { get; init; } = [];
+}
+
+/// <summary>
+/// Manages a headless OpenGL context and caches the currently loaded map scene in VRAM
+/// so batch renders on the same map execute in milliseconds instead of reloading assets.
+/// </summary>
+public sealed class HeadlessRenderSession : IDisposable
+{
+    private readonly IGlContext _gl;
+    private readonly IWeaponAppearanceProvider _appearanceProvider;
+    private GraphicsDevice? _graphicsDevice;
+    private GraphicsContext? _graphicsContext;
+    private Package? _mapPackage;
+    private Package? _pakPackage;
+    private readonly List<Package> _extraPackages = [];
+    private GameFileLoader? _fileLoader;
+    private RendererContext? _rendererContext;
+    private VrfRenderer? _renderer;
+    private ValveResourceFormat.Renderer.Scene? _scene;
+    private EntitySystem? _entitySystem;
+    private Framebuffer? _mainFramebuffer;
+    private Framebuffer? _outputFramebuffer;
+    private TextRenderer? _textRenderer;
+    private ModelSceneNode? _vmArmsNode;
+    private ModelSceneNode? _vmWeaponNode;
+    private string? _loadedVmKey;
+    private string? _loadedKey;
+    private double _lastMapLoadMs;
+    private bool _disposed;
+    private readonly ILogger _logger;
+
+    public string GlRenderer => _gl.RendererName;
+    public string GlVersion => _gl.GlVersion;
+    public System.Numerics.Matrix4x4? LastSpawnCameraMatrix { get; private set; }
+    public int LoadedNodeCount { get; private set; }
+    public int LoadedSceneCount { get; private set; }
+
+    public HeadlessRenderSession(IWeaponAppearanceProvider? appearanceProvider = null, ILogger? logger = null)
+    {
+        _gl = GlContextFactory.CreateHeadless();
+        _appearanceProvider = appearanceProvider ?? new DefaultWeaponAppearanceProvider();
+        _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+        _graphicsDevice = GraphicsDevice.Create();
+        _graphicsContext = _graphicsDevice.CreateContext();
+        _graphicsContext.Begin();
+    }
+
+    public void EnsureMapLoaded(ResolvedAssetSource source)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _gl.MakeCurrent();
+
+        var key = $"{source.RootDirectory}|{source.MapVpkPath}";
+        if (string.Equals(_loadedKey, key, StringComparison.OrdinalIgnoreCase) && _renderer is not null)
+        {
+            _lastMapLoadMs = 0;
+            return;
+        }
+
+        DisposeLoadedScene();
+
+        var sw = Stopwatch.StartNew();
+
+        _mapPackage = new Package();
+        _mapPackage.Read(source.MapVpkPath);
+
+        _fileLoader = new GameFileLoader(_mapPackage, source.MapVpkPath, _logger);
+
+        if (source.IsBundle)
+        {
+            if (File.Exists(source.Pak01DirVpkPath))
+            {
+                _pakPackage = new Package();
+                _pakPackage.Read(source.Pak01DirVpkPath);
+                _fileLoader.AddPackageToSearch(_pakPackage);
+            }
+            else if (Directory.Exists(source.Pak01DirVpkPath))
+            {
+                _fileLoader.AddDiskPathToSearch(source.Pak01DirVpkPath);
+            }
+
+            // Mount bundled shader VPK archives (csgo + core)
+            var sharedDir = Path.Combine(source.RootDirectory, "shared");
+            foreach (var shaderPath in new[]
+                     {
+                         Path.Combine(sharedDir, "shaders_vulkan_dir.vpk"),
+                         Path.Combine(sharedDir, "core", "shaders_vulkan_dir.vpk")
+                     })
+            {
+                if (File.Exists(shaderPath))
+                {
+                    var pkg = new Package();
+                    pkg.Read(shaderPath);
+                    _extraPackages.Add(pkg);
+                    _fileLoader.AddPackageToSearch(pkg);
+                }
+            }
+
+            // Mount bundled prefab VPKs (e.g., 3D skybox)
+            var prefabsDir = Path.Combine(source.RootDirectory, "maps", "prefabs", source.MapName);
+            if (Directory.Exists(prefabsDir))
+            {
+                foreach (var prefabVpk in Directory.EnumerateFiles(prefabsDir, "*.vpk"))
+                {
+                    var pkg = new Package();
+                    pkg.Read(prefabVpk);
+                    _extraPackages.Add(pkg);
+                    _fileLoader.AddPackageToSearch(pkg);
+                }
+            }
+        }
+        else
+        {
+            if (File.Exists(source.Pak01DirVpkPath))
+            {
+                _pakPackage = new Package();
+                _pakPackage.Read(source.Pak01DirVpkPath);
+                _fileLoader.AddPackageToSearch(_pakPackage);
+            }
+
+            // Also honor CS2 gameinfo.gi search paths for core/platform/shaders
+            var gameInfoDir = source.RootDirectory;
+            if (File.Exists(Path.Combine(gameInfoDir, "gameinfo.gi")))
+            {
+                _fileLoader.FindAndLoadSearchPaths(Path.Combine(gameInfoDir, "gameinfo.gi"));
+            }
+        }
+
+        _rendererContext = new RendererContext(_fileLoader, _logger);
+        _rendererContext.TextureStreaming.Mode = ValveResourceFormat.Renderer.Materials.TextureStreamingMode.Immediate;
+        _renderer = new VrfRenderer(_rendererContext);
+        _renderer.Initialize();
+        _renderer.LoadRendererResources();
+
+        _scene = _renderer.Scene;
+        _entitySystem = _renderer.EntitySystem;
+
+        var mapPath = $"maps/{source.MapName}.vmap_c";
+        var worldLoader = WorldLoader.LoadMap(mapPath, _scene, _entitySystem);
+        LastSpawnCameraMatrix = worldLoader.SpawnCameraMatrix;
+
+        // Remove debug/vis overlay nodes that shouldn't appear in player screenshots
+        foreach (var vis in _scene.AllNodes.Where(n => n is VisibilitySceneNode or NavMeshSceneNode or NavSpaceSceneNode or CS2BombDamageSceneNode).ToList())
+        {
+            _scene.Remove(vis, false);
+        }
+
+        if (worldLoader.DefaultEnabledLayers.Count > 0)
+        {
+            _scene.SetLayersEnabled(worldLoader.DefaultEnabledLayers, true);
+        }
+
+        _scene.CreateBuffers();
+        _scene.Initialize();
+        _scene.UpdateBuffers();
+
+        _textRenderer = new TextRenderer(_rendererContext, _renderer.Camera);
+        _textRenderer.Load();
+
+        // Ensure any secondary scenes (e.g., 3D skybox) added via entity system are initialized
+        foreach (var s in _renderer.Scenes)
+        {
+            if (s != _scene)
+            {
+                s.CreateBuffers();
+                s.Initialize();
+                s.UpdateBuffers();
+            }
+        }
+
+        LoadedNodeCount = _scene.AllNodes.Count();
+        LoadedSceneCount = _renderer.Scenes.Count;
+
+        sw.Stop();
+        _lastMapLoadMs = sw.Elapsed.TotalMilliseconds;
+        _loadedKey = key;
+    }
+
+    public RenderedFrame RenderFrame(RenderStateSnapshot snapshot, QualitySpec quality, LayerToggles layers, int width, int height)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_renderer is null || _scene is null || _rendererContext is null)
+        {
+            throw new InvalidOperationException("No map is loaded. Call EnsureMapLoaded first.");
+        }
+
+        _gl.MakeCurrent();
+
+        var warnings = new List<string>();
+        if (layers.ShowPlayers)
+        {
+            warnings.Add("--show-players is reserved for v1.1 and currently produces no world player models.");
+        }
+        if (layers.ShowUtility)
+        {
+            warnings.Add("--show-utility is reserved for v1.1 and currently produces no active utility proxies.");
+        }
+
+        var sw = Stopwatch.StartNew();
+
+        // Configure renderer quality settings (keep VRF defaults for speed + fidelity)
+        _renderer.Settings.StaticSunShadows = quality.EnableShadows;
+        _renderer.Settings.FogEnabled = quality.EnableFog;
+        _renderer.Settings.ShowSkybox = Environment.GetEnvironmentVariable("CS2SHOT_NO_SKY") != "1";
+        _renderer.Settings.EnableScreenSpaceAo = true;
+        _renderer.Settings.VolumetricFogEnabled = quality.EnableFog;
+        _renderer.ShadowTextureSize = quality.ShadowMapSize;
+
+        // Configure camera (CS2 Z-up coordinate system & FOV convention; SetFromQAngle expects degrees!)
+        var eyePos = Source2CameraMath.ComputeEyePosition(snapshot.Camera);
+        var vFov = Source2CameraMath.EffectiveVerticalFov(snapshot.Camera, snapshot.Viewmodel);
+
+        var cam = _renderer.Camera;
+        cam.SetViewportSize(width, height);
+        cam.FieldOfView = vFov;
+        cam.NearPlane = snapshot.Camera.NearPlane;
+        cam.FarPlane = snapshot.Camera.FarPlane;
+        cam.SetLocation(eyePos);
+        cam.SetFromQAngle(new System.Numerics.Vector3(snapshot.Camera.Pitch, snapshot.Camera.Yaw, snapshot.Camera.Roll));
+        cam.RecalculateDirectionVectors();
+        cam.RecalculateMatrices();
+
+        _renderer.ViewmodelCamera.NearPlane = 0.5f;
+        // VRF ComputeViewmodelFov() computes ViewmodelFieldOfView * (FieldOfView / 90f) and assigns it
+        // directly to ViewmodelCamera's vertical FOV. Pass 90f for FieldOfView so the ratio is 1.0,
+        // and convert CS2's 4:3 horizontal viewmodel_fov (54..68) into the exact vertical FOV.
+        _rendererContext.FieldOfView = 90.0f;
+        _rendererContext.ViewmodelFieldOfView =
+            Source2CameraMath.HorizontalFovAt4By3ToVertical(Math.Clamp(snapshot.Viewmodel.Fov, 54.0f, 68.0f));
+
+        // Optional CS2 first-person viewmodel pass (agent arms + any weapon/grenade/knife + animation clip)
+        string? activeViewmodel = null;
+        if (layers.ShowViewmodel && !string.Equals(snapshot.Viewmodel.Item, "none", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var resolved = _appearanceProvider.Resolve(snapshot.Viewmodel);
+                activeViewmodel = resolved.WeaponModelPath;
+                EnsureViewmodelNodes(resolved, warnings);
+                UpdateViewmodelTransform(cam, snapshot.Viewmodel);
+            }
+            catch (Exception ex)
+            {
+                RemoveViewmodelNodes();
+                warnings.Add($"Viewmodel '{snapshot.Viewmodel.Item}' failed: {ex.Message}");
+            }
+        }
+        else
+        {
+            RemoveViewmodelNodes();
+        }
+
+        // Prepare HDR+D32FS8 MainFramebuffer (exact format expected by VRF's Postprocess & Reverse-Z depth)
+        var msaa = Math.Max(0, quality.MsaaSamples);
+        if (_mainFramebuffer is null)
+        {
+            _mainFramebuffer = Framebuffer.Prepare(
+                "MainFramebuffer",
+                width,
+                height,
+                msaa,
+                ImageFormat.RGBA16161616F,
+                ImageFormat.D32FS8);
+            _mainFramebuffer.Initialize();
+            _renderer.MainFramebuffer = _mainFramebuffer;
+            _renderer.Postprocess.Load(msaa);
+        }
+        else if (_mainFramebuffer.Width != width || _mainFramebuffer.Height != height || _mainFramebuffer.NumSamples != msaa)
+        {
+            var msaaChanged = _mainFramebuffer.NumSamples != msaa;
+            _mainFramebuffer.Resize(width, height, msaa);
+            if (msaaChanged)
+            {
+                _renderer.Postprocess.Load(msaa);
+            }
+        }
+
+        // Prepare offscreen RGBA8 output framebuffer for post-process resolve + readback
+        if (_outputFramebuffer is null || _outputFramebuffer.Width != width || _outputFramebuffer.Height != height)
+        {
+            _outputFramebuffer?.Delete();
+            _outputFramebuffer = Framebuffer.Prepare(
+                "cs2shot-output",
+                width,
+                height,
+                0,
+                ImageFormat.RGBA8888,
+                null);
+            _outputFramebuffer.Initialize();
+        }
+
+        var updateContext = new ValveResourceFormat.Renderer.Scene.UpdateContext
+        {
+            Camera = cam,
+            TextRenderer = _textRenderer!,
+            Timestep = 0.016f
+        };
+
+        _rendererContext.ShaderLoader.LinkLoadedShaders();
+        _renderer.Update(updateContext);
+        SyncViewmodelWeaponBone(updateContext);
+        _scene.UpdateBuffers();
+
+        // First render pass registers visible texture demand; flush streaming completely so mip 0 is loaded.
+        _renderer.Update(updateContext);
+        SyncViewmodelWeaponBone(updateContext);
+        _scene.UpdateBuffers();
+        _renderer.Render(_mainFramebuffer);
+        _rendererContext.TextureStreaming.FinishAllStreaming(CancellationToken.None);
+
+        // Second pass renders with full-resolution textures & settled exposure/AO/shadow cascades.
+        _renderer.Update(updateContext);
+        SyncViewmodelWeaponBone(updateContext);
+        _scene.UpdateBuffers();
+        _renderer.Render(_mainFramebuffer);
+        _renderer.PostprocessRender(_mainFramebuffer, _outputFramebuffer, flipY: false);
+
+        GL.Finish();
+
+        // Read back pixels from resolved output framebuffer
+        var pixels = new byte[width * height * 4];
+        GL.BindFramebuffer(FramebufferTarget.ReadFramebuffer, _outputFramebuffer.FboHandle);
+        GL.ReadBuffer(ReadBufferMode.ColorAttachment0);
+        GL.PixelStore(PixelStoreParameter.PackAlignment, 1);
+        GL.ReadPixels(0, 0, width, height, PixelFormat.Rgba, PixelType.UnsignedByte, pixels);
+        var glErr = GL.GetError();
+        if (glErr != ErrorCode.NoError)
+        {
+            warnings.Add($"GL error after ReadPixels: {glErr}");
+        }
+        GL.BindFramebuffer(FramebufferTarget.ReadFramebuffer, 0);
+
+        sw.Stop();
+
+        return new RenderedFrame
+        {
+            RgbaPixels = pixels,
+            Width = width,
+            Height = height,
+            BottomUp = true,
+            RenderTimeMs = sw.Elapsed.TotalMilliseconds,
+            MapLoadTimeMs = _lastMapLoadMs,
+            GlRenderer = _gl.RendererName,
+            GlVersion = _gl.GlVersion,
+            ActiveViewmodelPath = activeViewmodel,
+            Warnings = warnings
+        };
+    }
+
+    private void EnsureViewmodelNodes(ResolvedWeaponAppearance resolved, List<string> warnings)
+    {
+        if (_scene is null || _fileLoader is null)
+        {
+            return;
+        }
+
+        var vmKey = $"{resolved.ArmsModelPath}|{resolved.WeaponModelPath}|{resolved.AnimationClipPath}";
+        if (string.Equals(_loadedVmKey, vmKey, StringComparison.OrdinalIgnoreCase)
+            && _vmArmsNode is not null
+            && _vmWeaponNode is not null)
+        {
+            return;
+        }
+
+        RemoveViewmodelNodes();
+
+        var armsPath = StripCompiledSuffix(resolved.ArmsModelPath);
+        var weaponPath = StripCompiledSuffix(resolved.WeaponModelPath);
+
+        var armsRes = _fileLoader.LoadFileCompiled(armsPath);
+        if (armsRes?.DataBlock is not Model armsModel)
+        {
+            warnings.Add($"Could not load arms model '{armsPath}'.");
+            return;
+        }
+
+        var weaponRes = _fileLoader.LoadFileCompiled(weaponPath);
+        if (weaponRes?.DataBlock is not Model weaponModel)
+        {
+            warnings.Add($"Could not load weapon model '{weaponPath}'.");
+            return;
+        }
+
+        _vmArmsNode = new ModelSceneNode(_scene, armsModel, isWorldPreview: true)
+        {
+            Flags = ObjectTypeFlags.DisableVisCulling | ObjectTypeFlags.NoShadows,
+            RenderPasses = CustomRenderPasses.Default | CustomRenderPasses.Viewmodel
+        };
+        _vmArmsNode.SetActiveMeshGroups(["first_or_third_person_@2_#&firstperson_default"]);
+
+        _vmWeaponNode = new ModelSceneNode(_scene, weaponModel)
+        {
+            Flags = ObjectTypeFlags.DisableVisCulling | ObjectTypeFlags.NoShadows,
+            RenderPasses = CustomRenderPasses.Default | CustomRenderPasses.Viewmodel,
+            Parent = _vmArmsNode
+        };
+
+        _scene.Add(_vmArmsNode, true);
+        _scene.Add(_vmWeaponNode, true);
+
+        if (!string.IsNullOrWhiteSpace(resolved.AnimationClipPath))
+        {
+            var animPath = StripCompiledSuffix(resolved.AnimationClipPath);
+            var animRes = _fileLoader.LoadFileCompiled(animPath);
+            if (animRes?.DataBlock is ValveResourceFormat.ResourceTypes.ModelAnimation2.AnimationClip clip)
+            {
+                _vmArmsNode.LoadAnimationClip(clip);
+                _vmArmsNode.SetAnimationByName(clip.Name, 0f, true);
+                _vmArmsNode.AnimationController.IsPaused = false;
+                _vmArmsNode.AnimationController.Looping = true;
+
+                if (clip.SecondaryAnimations.Length > 0)
+                {
+                    var secClip = clip.SecondaryAnimations[0];
+                    _vmWeaponNode.LoadAnimationClip(secClip);
+                    _vmWeaponNode.SetAnimationByName(secClip.Name, 0f, true);
+                    _vmWeaponNode.AnimationController.IsPaused = false;
+                    _vmWeaponNode.AnimationController.Looping = true;
+                    _logger.LogInformation("Loaded VM clip '{Arms}' + secondary '{Sec}'", clip.Name, secClip.Name);
+                }
+                else
+                {
+                    _logger.LogInformation("Loaded VM clip '{Arms}' (no secondary clip)", clip.Name);
+                }
+            }
+            else
+            {
+                warnings.Add($"Animation clip '{animPath}' not found or unsupported format.");
+            }
+        }
+
+        _scene.Initialize();
+        _scene.RebindLighting();
+        _logger.LogInformation("VM arms enabled={A} bbox={AB} | weapon enabled={W} bbox={WB}",
+            _vmArmsNode.LayerEnabled, _vmArmsNode.LocalBoundingBox,
+            _vmWeaponNode.LayerEnabled, _vmWeaponNode.LocalBoundingBox);
+
+        _loadedVmKey = vmKey;
+    }
+
+    private static string StripCompiledSuffix(string path) =>
+        path.EndsWith("_c", StringComparison.OrdinalIgnoreCase) ? path[..^2] : path;
+
+    private void UpdateViewmodelTransform(Camera cam, ViewmodelSpec spec)
+    {
+        if (_vmArmsNode is null)
+        {
+            return;
+        }
+
+        // Exact orientation convention from ValveResourceFormat.Renderer.SceneNodes.ViewmodelSceneNode
+        var left = -cam.Right;
+        var up = Vector3.Cross(cam.Forward, left);
+        var cameraRotation = Quaternion.CreateFromRotationMatrix(new Matrix4x4(
+            left.X, left.Y, left.Z, 0f,
+            up.X, up.Y, up.Z, 0f,
+            cam.Forward.X, cam.Forward.Y, cam.Forward.Z, 0f,
+            0f, 0f, 0f, 1f));
+
+        var viewmodelOffsetRot =
+            Quaternion.CreateFromAxisAngle(Vector3.UnitY, -MathF.PI * 0.5f)
+            * Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.PI * 0.5f);
+
+        var vmRot = Quaternion.Normalize(cameraRotation * viewmodelOffsetRot);
+
+        // Baseline CS2-tuned offset expressed directly in camera axes (right, forward, up)
+        // so +OffsetX = right, +OffsetY = forward, +OffsetZ = up without rotation-frame surprises.
+        // With CS2 defaults (1, 1, -1), this lands at right=+3, forward=+4, up=-3.
+        var signX = spec.LeftHand ? -1.0f : 1.0f;
+        var rightShift = (2.0f + spec.OffsetX) * signX;
+        var forwardShift = 3.0f + spec.OffsetY;
+        var upShift = -2.0f + spec.OffsetZ;
+
+        var worldOffset = cam.Right * rightShift + cam.Forward * forwardShift + cam.Up * upShift;
+        var scale = spec.LeftHand ? new Vector3(-1f, 1f, 1f) : Vector3.One;
+        var transform = Matrix4x4.CreateScale(scale) * Matrix4x4.CreateFromQuaternion(vmRot);
+        transform.Translation = cam.Location + worldOffset;
+        _vmArmsNode.Transform = transform;
+    }
+
+    private void SyncViewmodelWeaponBone(ValveResourceFormat.Renderer.Scene.UpdateContext updateContext)
+    {
+        if (_vmArmsNode is null || _vmWeaponNode is null)
+        {
+            return;
+        }
+
+        var ag2Player = _vmArmsNode.AnimationController.CurrentPlayer;
+        if (ag2Player is null)
+        {
+            return;
+        }
+
+        var wpnIndex = ag2Player.Skeleton.GetBoneIndex("wpn");
+        if (wpnIndex == -1)
+        {
+            _logger.LogWarning("Bone 'wpn' not found on arms skeleton!");
+            return;
+        }
+
+        var wpnTransform = ag2Player.Pose[wpnIndex];
+        _vmWeaponNode.Transform = wpnTransform * _vmArmsNode.Transform;
+        _vmWeaponNode.LocalBoundingBox = _vmArmsNode.LocalBoundingBox;
+        _vmWeaponNode.UpdateHierarchy(updateContext);
+    }
+
+    private void RemoveViewmodelNodes()
+    {
+        if (_scene is not null)
+        {
+            if (_vmWeaponNode is not null)
+            {
+                _scene.Remove(_vmWeaponNode, true);
+            }
+            if (_vmArmsNode is not null)
+            {
+                _scene.Remove(_vmArmsNode, true);
+            }
+        }
+        _vmWeaponNode = null;
+        _vmArmsNode = null;
+        _loadedVmKey = null;
+    }
+
+    private void DisposeLoadedScene()
+    {
+        RemoveViewmodelNodes();
+        _outputFramebuffer?.Delete();
+        _outputFramebuffer = null;
+
+        _mainFramebuffer?.Delete();
+        _mainFramebuffer = null;
+
+        _textRenderer = null;
+        _scene = null; // owned & disposed by _renderer
+        _entitySystem = null;
+
+        _renderer?.Dispose();
+        _renderer = null;
+
+        _rendererContext?.Dispose();
+        _rendererContext = null;
+
+        _fileLoader?.Dispose();
+        _fileLoader = null;
+
+        _pakPackage?.Dispose();
+        _pakPackage = null;
+
+        foreach (var pkg in _extraPackages)
+        {
+            pkg.Dispose();
+        }
+        _extraPackages.Clear();
+
+        _mapPackage?.Dispose();
+        _mapPackage = null;
+
+        _entitySystem = null;
+        _loadedKey = null;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        DisposeLoadedScene();
+        _graphicsContext?.End();
+        _graphicsContext = null;
+        _graphicsDevice = null;
+        _gl.Dispose();
+    }
+}

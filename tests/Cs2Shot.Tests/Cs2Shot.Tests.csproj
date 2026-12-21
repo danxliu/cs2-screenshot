@@ -1,0 +1,16 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Cs2Shot.Core\Cs2Shot.Core.csproj" />
+    <ProjectReference Include="..\..\src\Cs2Shot.Overlay\Cs2Shot.Overlay.csproj" />
+    <ProjectReference Include="..\..\src\Cs2Shot.Demo\Cs2Shot.Demo.csproj" />
+    <ProjectReference Include="..\..\src\Cs2Shot.Parity\Cs2Shot.Parity.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+</Project>

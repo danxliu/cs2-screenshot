@@ -1,0 +1,10 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\Cs2Shot.Core\Cs2Shot.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="ValveResourceFormat" />
+    <PackageReference Include="ValveResourceFormat.Renderer" />
+    <PackageReference Include="OpenTK.Graphics" />
+  </ItemGroup>
+</Project>

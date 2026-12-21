@@ -1,0 +1,13 @@
+bin/
+obj/
+dist/
+tmp/
+*.user
+*.suo
+.vs/
+.vscode/
+*.png
+*.jpg
+*.webp
+!tests/fixtures/**/*.png
+bundles/

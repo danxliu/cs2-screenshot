@@ -1,0 +1,446 @@
+using System.ComponentModel;
+using System.Globalization;
+using System.Numerics;
+using System.Text.Json;
+using Cs2Shot.Core.Assets;
+using Cs2Shot.Core.Crosshair;
+using Cs2Shot.Core.Math;
+using Cs2Shot.Core.Models;
+using Cs2Shot.Demo;
+using Cs2Shot.Overlay;
+using Cs2Shot.Renderer.Scene;
+using SkiaSharp;
+using Spectre.Console.Cli;
+
+namespace Cs2Shot.Cli.Commands;
+
+public sealed class RenderSettings : CommandSettings
+{
+    [CommandOption("-m|--map <MAP>")]
+    [Description("Map name (e.g. de_mirage) or path to a .vpk file.")]
+    public string? Map { get; init; }
+
+    [CommandOption("--assets <PATH>")]
+    [Description("Path to CS2 game/csgo directory or a pruned cs2shot bundle directory.")]
+    public string? AssetsPath { get; init; }
+
+    [CommandOption("--pos <XYZ>")]
+    [Description("Camera position as 'x y z' (e.g. '-1168 -904 -168').")]
+    public string? Pos { get; init; }
+
+    [CommandOption("--origin <ORIGIN>")]
+    [Description("Position origin: 'feet' (default) or 'eye'.")]
+    public string Origin { get; init; } = "feet";
+
+    [CommandOption("--stance <STANCE>")]
+    [Description("Player stance when origin=feet: 'standing' (default) or 'crouching'.")]
+    public string Stance { get; init; } = "standing";
+
+    [CommandOption("--ang <PYR>")]
+    [Description("Camera angles in degrees as 'pitch yaw [roll]'.")]
+    public string? Ang { get; init; }
+
+    [CommandOption("--setpos <CMD>")]
+    [Description("Pasted CS2 console string, e.g. 'setpos_exact x y z; setang_exact p y r'.")]
+    public string? SetPos { get; init; }
+
+    [CommandOption("--fov <DEG>")]
+    [Description("Optional vertical FOV override in degrees (default: CS2 90° @ 4:3 ≈ 73.74°).")]
+    public float? Fov { get; init; }
+
+    [CommandOption("--item <ITEM>")]
+    [Description("Held weapon/grenade/knife (e.g. weapon_ak47, weapon_smokegrenade, none).")]
+    public string? Item { get; init; }
+
+    [CommandOption("--team <TEAM>")]
+    [Description("Viewmodel team side: 'ct' or 't'.")]
+    public string Team { get; init; } = "t";
+
+    [CommandOption("--viewmodel-fov <DEG>")]
+    [Description("First-person viewmodel FOV (54..68, default 60).")]
+    public float ViewmodelFov { get; init; } = 60.0f;
+
+    [CommandOption("--viewmodel-offset <XYZ>")]
+    [Description("Viewmodel offset 'x y z' (default '1 1 -1').")]
+    public string ViewmodelOffset { get; init; } = "1 1 -1";
+
+    [CommandOption("--viewmodel-state <STATE>")]
+    [Description("Viewmodel pose/state: idle, draw, inspect, pullpin.")]
+    public string ViewmodelState { get; init; } = "idle";
+
+    [CommandOption("--left-hand")]
+    [Description("Mirror viewmodel to left hand.")]
+    public bool LeftHand { get; init; }
+
+    [CommandOption("--zoom <LEVEL>")]
+    [Description("Sniper zoom level: 0 (hipfire), 1 (first scope), 2 (second scope).")]
+    public int Zoom { get; init; }
+
+    [CommandOption("--crosshair <CODE>")]
+    [Description("Crosshair share code (CSGO-xxxxx-...).")]
+    public string? CrosshairCode { get; init; }
+
+    [CommandOption("--grenade-crosshair <MODE>")]
+    [Description("Grenade lineup reticle mode: auto (default), on, off.")]
+    public string GrenadeCrosshair { get; init; } = "auto";
+
+    [CommandOption("--keep-user-crosshair <BOOL>")]
+    [DefaultValue(false)]
+    [Description("Keep base crosshair visible on top of the grenade lineup reticle (default false).")]
+    public bool KeepUserCrosshair { get; init; }
+
+    [CommandOption("--grenade-labels <BOOL>")]
+    [DefaultValue(true)]
+    [Description("Draw -5x..5x / -5y..5y ruler labels on grenade lineup reticle ticks (default true).")]
+    public bool GrenadeLabels { get; init; } = true;
+
+    [CommandOption("--show-viewmodel <BOOL>")]
+    [DefaultValue(true)]
+    public bool ShowViewmodel { get; init; } = true;
+
+    [CommandOption("--show-crosshair <BOOL>")]
+    [DefaultValue(true)]
+    public bool ShowCrosshair { get; init; } = true;
+
+    [CommandOption("--show-hud <BOOL>")]
+    [DefaultValue(false)]
+    public bool ShowHud { get; init; }
+
+    [CommandOption("--show-players <BOOL>")]
+    [DefaultValue(false)]
+    [Description("Reserved for v1.1 (world player models from demos).")]
+    public bool ShowPlayers { get; init; }
+
+    [CommandOption("--show-utility <BOOL>")]
+    [DefaultValue(false)]
+    [Description("Reserved for v1.1 (smoke/molotov/projectile proxies from demos).")]
+    public bool ShowUtility { get; init; }
+
+    [CommandOption("--show-flash <BOOL>")]
+    [DefaultValue(true)]
+    public bool ShowFlash { get; init; } = true;
+
+    [CommandOption("--demo <PATH>")]
+    [Description("Path to a CS2 .dem replay file.")]
+    public string? DemoPath { get; init; }
+
+    [CommandOption("--tick <TICK>")]
+    [Description("Demo tick to render.")]
+    public int? Tick { get; init; }
+
+    [CommandOption("--round <ROUND>")]
+    [Description("Demo round number (1-based) to render.")]
+    public int? Round { get; init; }
+
+    [CommandOption("--round-time <SEC>")]
+    [Description("Seconds after round freeze-end when using --round (default 15).")]
+    public float? RoundTime { get; init; }
+
+    [CommandOption("--player <PLAYER>")]
+    [Description("Player name, SteamID64, or slot when rendering from a demo.")]
+    public string? Player { get; init; }
+
+    [CommandOption("--size <WxH>")]
+    [Description("Output image size (default 1920x1080).")]
+    public string Size { get; init; } = "1920x1080";
+
+    [CommandOption("-o|--out <PATH>")]
+    [Description("Output image path (default screenshot.png).")]
+    public string Out { get; init; } = "screenshot.png";
+
+    [CommandOption("--format <FMT>")]
+    [Description("Output format: png, jpeg, webp (auto-inferred from extension if omitted).")]
+    public string? Format { get; init; }
+
+    [CommandOption("--quality <Q>")]
+    [Description("JPEG/WebP quality 1..100 (default 92).")]
+    public int Quality { get; init; } = 92;
+
+    [CommandOption("--msaa <N>")]
+    [Description("MSAA samples (0, 2, 4, 8; default 4).")]
+    public int Msaa { get; init; } = 4;
+
+    [CommandOption("--no-shadows")]
+    public bool NoShadows { get; init; }
+
+    [CommandOption("--no-fog")]
+    public bool NoFog { get; init; }
+
+    [CommandOption("--sidecar")]
+    [Description("Write JSON metadata sidecar next to the output image.")]
+    public bool Sidecar { get; init; }
+
+    [CommandOption("--verbose")]
+    public bool Verbose { get; init; }
+}
+
+public sealed class RenderCommand : AsyncCommand<RenderSettings>
+{
+    public override async Task<int> ExecuteAsync(CommandContext context, RenderSettings settings, CancellationToken cancellationToken)
+    {
+        var (width, height) = ParseSize(settings.Size);
+        var format = ResolveFormat(settings.Format, settings.Out);
+
+        RenderStateSnapshot snapshot;
+        if (!string.IsNullOrWhiteSpace(settings.DemoPath))
+        {
+            var extractor = new DemoStateExtractor();
+            snapshot = await extractor.ExtractSnapshotAsync(new DemoSelector
+            {
+                Path = settings.DemoPath,
+                Tick = settings.Tick,
+                Round = settings.Round,
+                RoundTimeSeconds = settings.RoundTime,
+                Player = settings.Player
+            }, cancellationToken);
+
+            // Allow CLI overrides on top of demo snapshot
+            if (!string.IsNullOrWhiteSpace(settings.Item))
+            {
+                snapshot = snapshot with
+                {
+                    Viewmodel = snapshot.Viewmodel with
+                    {
+                        Item = settings.Item,
+                        Fov = settings.ViewmodelFov,
+                        LeftHand = settings.LeftHand,
+                        State = ParseViewmodelState(settings.ViewmodelState)
+                    }
+                };
+            }
+            if (settings.Fov.HasValue)
+            {
+                snapshot = snapshot with { Camera = snapshot.Camera with { VerticalFov = settings.Fov } };
+            }
+        }
+        else
+        {
+            if (string.IsNullOrWhiteSpace(settings.Map))
+            {
+                throw new ArgumentException("Either --map or --demo must be provided.");
+            }
+
+            var (pos, pitch, yaw, roll, origin) = ResolvePose(settings);
+            var vmOffset = Source2CameraMath.TryParseVector3(settings.ViewmodelOffset, out var o)
+                ? o
+                : new Vector3(1, 1, -1);
+
+            snapshot = new RenderStateSnapshot
+            {
+                MapName = settings.Map,
+                Camera = new CameraSpec
+                {
+                    Position = pos,
+                    Origin = origin,
+                    Stance = settings.Stance.Equals("crouching", StringComparison.OrdinalIgnoreCase)
+                        ? PlayerStance.Crouching
+                        : PlayerStance.Standing,
+                    Pitch = pitch,
+                    Yaw = yaw,
+                    Roll = roll,
+                    VerticalFov = settings.Fov
+                },
+                Viewmodel = new ViewmodelSpec
+                {
+                    Item = settings.Item ?? "none",
+                    Fov = settings.ViewmodelFov,
+                    OffsetX = vmOffset.X,
+                    OffsetY = vmOffset.Y,
+                    OffsetZ = vmOffset.Z,
+                    LeftHand = settings.LeftHand,
+                    State = ParseViewmodelState(settings.ViewmodelState),
+                    Team = settings.Team.Equals("ct", StringComparison.OrdinalIgnoreCase) ? TeamSide.Ct : TeamSide.T,
+                    ZoomLevel = settings.Zoom
+                }
+            };
+        }
+
+        var mapToLoad = !string.IsNullOrWhiteSpace(settings.Map) ? settings.Map : snapshot.MapName;
+        var source = Cs2AssetResolver.Resolve(mapToLoad, settings.AssetsPath);
+
+        var crosshair = new CrosshairSpec
+        {
+            ShareCode = settings.CrosshairCode,
+            GrenadeReticle = settings.GrenadeCrosshair.ToLowerInvariant() switch
+            {
+                "on" => GrenadeReticleMode.On,
+                "off" => GrenadeReticleMode.Off,
+                _ => GrenadeReticleMode.Auto
+            },
+            KeepUserCrosshair = settings.KeepUserCrosshair,
+            ShowGrenadeTickLabels = settings.GrenadeLabels
+        };
+
+        var layers = new LayerToggles
+        {
+            ShowViewmodel = settings.ShowViewmodel,
+            ShowCrosshair = settings.ShowCrosshair,
+            ShowHud = settings.ShowHud,
+            ShowPlayers = settings.ShowPlayers,
+            ShowUtility = settings.ShowUtility,
+            ShowFlashOverlay = settings.ShowFlash
+        };
+
+        var quality = new QualitySpec
+        {
+            EnableShadows = !settings.NoShadows,
+            EnableFog = !settings.NoFog,
+            MsaaSamples = settings.Msaa
+        };
+
+        using var session = new HeadlessRenderSession(logger: settings.Verbose ? new StderrLogger() : null);
+        session.EnsureMapLoaded(source);
+        var frame = session.RenderFrame(snapshot, quality, layers, width, height);
+
+        SaveComposited(frame, snapshot, crosshair, layers, settings.Out, format, settings.Quality, settings.Sidecar);
+
+        foreach (var warn in frame.Warnings)
+        {
+            Console.Error.WriteLine($"warn: {warn}");
+        }
+
+        Console.WriteLine(
+            $"Saved {Path.GetFullPath(settings.Out)} ({width}x{height}, {format}) | map={source.MapName} pos=({snapshot.Camera.Position.X:F1},{snapshot.Camera.Position.Y:F1},{snapshot.Camera.Position.Z:F1}) ang=({snapshot.Camera.Pitch:F1},{snapshot.Camera.Yaw:F1},{snapshot.Camera.Roll:F1}) vm={frame.ActiveViewmodelPath ?? "none"} load={frame.MapLoadTimeMs:F0}ms render={frame.RenderTimeMs:F1}ms");
+
+        return 0;
+    }
+
+    internal static void SaveComposited(
+        RenderedFrame frame,
+        RenderStateSnapshot snapshot,
+        CrosshairSpec crosshair,
+        LayerToggles layers,
+        string outputPath,
+        OutputFormat format,
+        int quality,
+        bool writeSidecar)
+    {
+        using var bitmap = frame.BottomUp
+            ? ImageEncoder.FromRgbaBottomUp(frame.RgbaPixels, frame.Width, frame.Height)
+            : ImageEncoder.FromRgbaTopDown(frame.RgbaPixels, frame.Width, frame.Height);
+
+        using (var canvas = new SKCanvas(bitmap))
+        {
+            if (layers.ShowFlashOverlay && snapshot.FlashAlpha > 0.005f)
+            {
+                HudOverlay.DrawFlashOverlay(canvas, frame.Width, frame.Height, snapshot.FlashAlpha);
+            }
+
+            if (layers.ShowCrosshair)
+            {
+                CrosshairRenderer.Draw(canvas, frame.Width, frame.Height, crosshair, snapshot.Viewmodel);
+            }
+
+            if (layers.ShowHud)
+            {
+                HudOverlay.DrawMinimalHud(canvas, frame.Width, frame.Height, snapshot);
+            }
+        }
+
+        ImageEncoder.Save(bitmap, outputPath, format, quality);
+
+        if (writeSidecar)
+        {
+            var sidecarPath = Path.ChangeExtension(outputPath, ".json");
+            var meta = new
+            {
+                map = snapshot.MapName,
+                tick = snapshot.Tick,
+                player = snapshot.PlayerName,
+                camera = snapshot.Camera,
+                viewmodel = snapshot.Viewmodel,
+                activeViewmodelPath = frame.ActiveViewmodelPath,
+                resolution = new { width = frame.Width, height = frame.Height },
+                glRenderer = frame.GlRenderer,
+                glVersion = frame.GlVersion,
+                mapLoadTimeMs = frame.MapLoadTimeMs,
+                renderTimeMs = frame.RenderTimeMs,
+                warnings = frame.Warnings
+            };
+            File.WriteAllText(sidecarPath, JsonSerializer.Serialize(meta, new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                IncludeFields = true
+            }));
+        }
+    }
+
+    internal static (int Width, int Height) ParseSize(string size)
+    {
+        var parts = size.Split(['x', 'X'], StringSplitOptions.TrimEntries);
+        if (parts.Length != 2 || !int.TryParse(parts[0], out var w) || !int.TryParse(parts[1], out var h) || w < 16 || h < 16)
+        {
+            throw new FormatException($"Invalid --size '{size}'. Expected format like '1920x1080'.");
+        }
+        return (w, h);
+    }
+
+    internal static OutputFormat ResolveFormat(string? explicitFormat, string path)
+    {
+        var token = !string.IsNullOrWhiteSpace(explicitFormat)
+            ? explicitFormat.Trim().ToLowerInvariant()
+            : Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
+
+        return token switch
+        {
+            "jpg" or "jpeg" => OutputFormat.Jpeg,
+            "webp" => OutputFormat.Webp,
+            _ => OutputFormat.Png
+        };
+    }
+
+    internal static ViewmodelActionState ParseViewmodelState(string state) => state.ToLowerInvariant() switch
+    {
+        "draw" => ViewmodelActionState.Draw,
+        "inspect" or "lookat" => ViewmodelActionState.Inspect,
+        "pullpin" or "pin" => ViewmodelActionState.PullPin,
+        _ => ViewmodelActionState.Idle
+    };
+
+    private static (Vector3 Pos, float Pitch, float Yaw, float Roll, PositionOrigin Origin) ResolvePose(RenderSettings settings)
+    {
+        if (!string.IsNullOrWhiteSpace(settings.SetPos))
+        {
+            if (!Source2CameraMath.TryParseSetPosCommand(settings.SetPos, out var sp, out var p, out var y, out var r, out var isExact))
+            {
+                throw new FormatException($"Could not parse --setpos string '{settings.SetPos}'.");
+            }
+            return (sp, p, y, r, isExact ? PositionOrigin.Eye : PositionOrigin.Feet);
+        }
+
+        if (string.IsNullOrWhiteSpace(settings.Pos) || !Source2CameraMath.TryParseVector3(settings.Pos, out var pos))
+        {
+            throw new FormatException("Provide --pos 'x y z' or --setpos 'setpos_exact ...; setang_exact ...'.");
+        }
+
+        float pitch = 0, yaw = 0, roll = 0;
+        if (!string.IsNullOrWhiteSpace(settings.Ang))
+        {
+            var parts = settings.Ang.Split([' ', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (parts.Length >= 1) float.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out pitch);
+            if (parts.Length >= 2) float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out yaw);
+            if (parts.Length >= 3) float.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out roll);
+        }
+
+        var origin = settings.Origin.Equals("eye", StringComparison.OrdinalIgnoreCase)
+            ? PositionOrigin.Eye
+            : PositionOrigin.Feet;
+
+        return (pos, pitch, yaw, roll, origin);
+    }
+}
+
+sealed class StderrLogger : Microsoft.Extensions.Logging.ILogger
+{
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => logLevel >= Microsoft.Extensions.Logging.LogLevel.Warning;
+    public void Log<TState>(
+        Microsoft.Extensions.Logging.LogLevel logLevel,
+        Microsoft.Extensions.Logging.EventId eventId,
+        TState state,
+        Exception? exception,
+        Func<TState, Exception?, string> formatter)
+    {
+        Console.Error.WriteLine($"[vrf {logLevel}] {formatter(state, exception)}");
+    }
+}

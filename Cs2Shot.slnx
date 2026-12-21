@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Cs2Shot.Cli/Cs2Shot.Cli.csproj" />
+    <Project Path="src/Cs2Shot.Core/Cs2Shot.Core.csproj" />
+    <Project Path="src/Cs2Shot.Demo/Cs2Shot.Demo.csproj" />
+    <Project Path="src/Cs2Shot.Overlay/Cs2Shot.Overlay.csproj" />
+    <Project Path="src/Cs2Shot.Parity/Cs2Shot.Parity.csproj" />
+    <Project Path="src/Cs2Shot.Renderer/Cs2Shot.Renderer.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Cs2Shot.Tests/Cs2Shot.Tests.csproj" />
+  </Folder>
+</Solution>
