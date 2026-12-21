@@ -26,9 +26,9 @@ public sealed class DemoStateExtractor : IDemoStateProvider
         var reader = DemoFileReader.Create(demo, stream);
         await reader.StartReadingAsync(ct);
 
-        // Read header + advance a small window to capture connected player names
-        var targetTicks = 0;
-        const int limit = 1024;
+        // A missing playback count requires scanning to EOF. Otherwise only sample the roster.
+        var totalTicks = demo.TickCount.Value;
+        var lastTick = 0;
         while (await reader.MoveNextAsync(ct))
         {
             foreach (var p in demo.Players)
@@ -39,8 +39,8 @@ public sealed class DemoStateExtractor : IDemoStateProvider
                 }
             }
 
-            targetTicks = demo.CurrentDemoTick.Value;
-            if (targetTicks >= limit && players.Count > 0)
+            lastTick = Math.Max(lastTick, demo.CurrentDemoTick.Value);
+            if (totalTicks > 0 && lastTick >= 1024 && players.Count > 0)
             {
                 break;
             }
@@ -51,7 +51,7 @@ public sealed class DemoStateExtractor : IDemoStateProvider
         {
             MapName = mapName,
             TickRate = CsDemoParser.TickRate,
-            TotalTicks = targetTicks,
+            TotalTicks = totalTicks > 0 ? totalTicks : lastTick,
             Players = players.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList()
         };
     }
@@ -79,11 +79,19 @@ public sealed class DemoStateExtractor : IDemoStateProvider
         }
         else
         {
-            // Default to tick 1000 when neither tick nor round is specified
-            targetTick = 1000;
+            targetTick = demo.TickCount.Value > 0 ? Math.Min(1000, demo.TickCount.Value - 1) : 1000;
         }
 
-        await reader.SeekToTickAsync(new DemoTick(targetTick), ct);
+        if (selector.Tick is null && selector.Round is null)
+        {
+            // Short or incomplete recordings may have no seekable full packet.
+            while (await reader.MoveNextAsync(ct) && demo.CurrentDemoTick.Value < targetTick) { }
+            targetTick = demo.CurrentDemoTick.Value;
+        }
+        else
+        {
+            await reader.SeekToTickAsync(new DemoTick(targetTick), ct);
+        }
 
         var mapName = demo.ServerInfo?.MapName
                       ?? throw new InvalidOperationException("Demo header did not contain a map name.");
@@ -139,12 +147,14 @@ public sealed class DemoStateExtractor : IDemoStateProvider
             ? Math.Clamp(focalPawn.FlashDuration / 3.0f, 0.0f, 1.0f)
             : 0.0f;
 
+        var rules = demo.Entities.OfType<CCSGameRulesProxy>().FirstOrDefault()?.GameRules;
+        var hasViewmodel = focalPawn.ViewmodelFOV is >= 54 and <= 68;
         return new RenderStateSnapshot
         {
             MapName = mapName,
             Tick = demo.CurrentDemoTick.Value,
             TickRate = CsDemoParser.TickRate,
-            RoundNumber = demo.GameRules?.TotalRoundsPlayed + 1,
+            RoundNumber = rules?.TotalRoundsPlayed + 1,
             Camera = new CameraSpec
             {
                 Position = eyePos,
@@ -159,6 +169,11 @@ public sealed class DemoStateExtractor : IDemoStateProvider
             {
                 Item = itemName,
                 Team = team,
+                Fov = hasViewmodel ? focalPawn.ViewmodelFOV : 60,
+                OffsetX = hasViewmodel ? focalPawn.ViewmodelOffsetX : 1,
+                OffsetY = hasViewmodel ? focalPawn.ViewmodelOffsetY : 1,
+                OffsetZ = hasViewmodel ? focalPawn.ViewmodelOffsetZ : -1,
+                LeftHand = focalPawn.LeftHanded,
                 ZoomLevel = zoomLevel
             },
             PlayerName = focalController.PlayerName,
@@ -220,16 +235,14 @@ public sealed class DemoStateExtractor : IDemoStateProvider
             p.PlayerName.Equals(selector, StringComparison.OrdinalIgnoreCase));
         if (byName is not null) return byName;
 
-        if (ulong.TryParse(selector, out var steamId))
+        if (uint.TryParse(selector, out var slot) && slot < demo.MaxPlayers)
         {
-            var bySteam = demo.Players.FirstOrDefault(p => p.SteamID == steamId);
-            if (bySteam is not null) return bySteam;
+            return demo.Players.FirstOrDefault(p => p.EntityIndex.Value == slot + 1);
         }
 
-        if (int.TryParse(selector, out var slot))
+        if (ulong.TryParse(selector, out var steamId))
         {
-            var bySlot = demo.Players.FirstOrDefault(p => p.EntityIndex.Value == slot);
-            if (bySlot is not null) return bySlot;
+            return demo.Players.FirstOrDefault(p => p.SteamID == steamId);
         }
 
         return demo.Players.FirstOrDefault(p =>
@@ -241,6 +254,7 @@ public sealed class DemoStateExtractor : IDemoStateProvider
     private static string MapServerWeaponName(string serverClassName, ushort? defIndex) => defIndex switch
     {
         1 => "weapon_deagle",
+        3 => "weapon_fiveseven",
         4 => "weapon_glock",
         7 => "weapon_ak47",
         9 => "weapon_awp",
