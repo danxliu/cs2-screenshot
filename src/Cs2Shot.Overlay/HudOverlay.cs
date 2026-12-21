@@ -22,18 +22,7 @@ public static class HudOverlay
 
     public static void DrawFlashOverlay(SKCanvas canvas, int width, int height, float flashAlpha)
     {
-        var clamped = Math.Clamp(flashAlpha, 0.0f, 1.0f);
-        if (clamped <= 0.005f)
-        {
-            return;
-        }
-
-        using var paint = new SKPaint
-        {
-            Color = new SKColor(255, 255, 255, (byte)(clamped * 255)),
-            Style = SKPaintStyle.Fill
-        };
-        canvas.DrawRect(0, 0, width, height, paint);
+        FlashOverlay.Draw(canvas, width, height, flashAlpha);
     }
 
     public static void DrawMinimalHud(SKCanvas canvas, int width, int height, RenderStateSnapshot snapshot)
