@@ -79,6 +79,13 @@ public sealed class HeadlessRenderSession : IDisposable
         _graphicsDevice = GraphicsDevice.Create();
         _graphicsContext = _graphicsDevice.CreateContext();
         _graphicsContext.Begin();
+
+        // VRF expects the host to set up the OpenGL environment on the current context. Without
+        // SetDefaultRenderState, vertex attributes that a mesh has no stream for keep the GL default
+        // (0, 0, 0, 1) instead of zero, which makes csgo_environment materials that read vCOLOR.a as a
+        // vertex-paint mask multiply their albedo to black.
+        GLEnvironment.Initialize(_logger);
+        GLEnvironment.SetDefaultRenderState();
     }
 
     public void EnsureMapLoaded(ResolvedAssetSource source)
