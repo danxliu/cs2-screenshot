@@ -123,6 +123,7 @@ public sealed record QualitySpec
     public bool EnableFog { get; init; } = true;
     public bool EnablePostProcess { get; init; } = true;
     public bool EnableParticles { get; init; } = true;
+    public bool EnableSkybox { get; init; } = true;
 }
 
 public sealed record OutputSpec

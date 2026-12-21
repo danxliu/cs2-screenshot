@@ -18,9 +18,14 @@ using ValveResourceFormat.Renderer.SceneNodes;
 using ValveResourceFormat.Renderer.World;
 using ValveResourceFormat.ResourceTypes;
 using ValveResourceFormat.ResourceTypes.ModelAnimation;
+using ValveResourceFormat.Serialization.KeyValues;
 using VrfRenderer = ValveResourceFormat.Renderer.Renderer;
 
 namespace Cs2Shot.Renderer.Scene;
+
+public sealed record SkyboxDiagnostics(
+    string? Resource, bool PrefabLoaded, bool CameraResolved, bool VolumeActive,
+    int SceneCount, bool PassSelected);
 
 public sealed record RenderedFrame
 {
@@ -33,6 +38,7 @@ public sealed record RenderedFrame
     public required string GlRenderer { get; init; }
     public required string GlVersion { get; init; }
     public string? ActiveViewmodelPath { get; init; }
+    public SkyboxDiagnostics? Skybox { get; init; }
     public IReadOnlyList<string> Warnings { get; init; } = [];
 }
 
@@ -236,7 +242,9 @@ public sealed class HeadlessRenderSession : IDisposable
         // Configure renderer quality settings (keep VRF defaults for speed + fidelity)
         _renderer.Settings.StaticSunShadows = quality.EnableShadows;
         _renderer.Settings.FogEnabled = quality.EnableFog;
-        _renderer.Settings.ShowSkybox = Environment.GetEnvironmentVariable("CS2SHOT_NO_SKY") != "1";
+        _renderer.Settings.ShowSkybox = quality.EnableSkybox && Environment.GetEnvironmentVariable("CS2SHOT_NO_SKY") != "1";
+        _renderer.Postprocess.Enabled = quality.EnablePostProcess;
+        _renderer.Postprocess.ColorCorrectionEnabled = quality.EnablePostProcess;
         _renderer.Settings.EnableScreenSpaceAo = true;
         _renderer.Settings.VolumetricFogEnabled = quality.EnableFog;
         _renderer.ShadowTextureSize = quality.ShadowMapSize;
@@ -334,24 +342,31 @@ public sealed class HeadlessRenderSession : IDisposable
             Timestep = 0.016f
         };
 
-        _rendererContext.ShaderLoader.LinkLoadedShaders();
-        _renderer.Update(updateContext);
-        SyncViewmodelWeaponBone(updateContext);
-        _scene.UpdateBuffers();
+        var hiddenParticles = quality.EnableParticles ? [] : _renderer.Scenes
+            .SelectMany(s => s.AllNodes).OfType<ParticleSceneNode>().Where(p => p.Visible).ToArray();
+        try
+        {
+            foreach (var particle in hiddenParticles) particle.Visible = false;
+            _rendererContext.ShaderLoader.LinkLoadedShaders();
+            _renderer.Update(updateContext);
+            SyncViewmodelWeaponBone(updateContext);
+            _scene.UpdateBuffers();
 
-        // First render pass registers visible texture demand; flush streaming completely so mip 0 is loaded.
-        _renderer.Update(updateContext);
-        SyncViewmodelWeaponBone(updateContext);
-        _scene.UpdateBuffers();
-        _renderer.Render(_mainFramebuffer);
-        _rendererContext.TextureStreaming.FinishAllStreaming(CancellationToken.None);
-
-        // Second pass renders with full-resolution textures & settled exposure/AO/shadow cascades.
-        _renderer.Update(updateContext);
-        SyncViewmodelWeaponBone(updateContext);
-        _scene.UpdateBuffers();
-        _renderer.Render(_mainFramebuffer);
-        _renderer.PostprocessRender(_mainFramebuffer, _outputFramebuffer, flipY: false);
+            // First render registers texture demand. Resolve the second after streaming settles.
+            for (var pass = 0; pass < 2; pass++)
+            {
+                _renderer.Update(updateContext);
+                SyncViewmodelWeaponBone(updateContext);
+                _scene.UpdateBuffers();
+                _renderer.Render(_mainFramebuffer);
+                if (pass == 0) _rendererContext.TextureStreaming.FinishAllStreaming(CancellationToken.None);
+            }
+            _renderer.PostprocessRender(_mainFramebuffer, _outputFramebuffer, flipY: false);
+        }
+        finally
+        {
+            foreach (var particle in hiddenParticles) particle.Visible = true;
+        }
 
         GL.Finish();
 
@@ -369,6 +384,11 @@ public sealed class HeadlessRenderSession : IDisposable
         GL.BindFramebuffer(FramebufferTarget.ReadFramebuffer, 0);
 
         sw.Stop();
+        var skybox = DescribeSkybox(_renderer);
+        if (_renderer.Settings.ShowSkybox && skybox.Resource != null && !skybox.PassSelected)
+        {
+            warnings.Add($"No 3D sky view for '{skybox.Resource}' (loaded={skybox.PrefabLoaded}, camera={skybox.CameraResolved}).");
+        }
 
         return new RenderedFrame
         {
@@ -381,8 +401,27 @@ public sealed class HeadlessRenderSession : IDisposable
             GlRenderer = _gl.RendererName,
             GlVersion = _gl.GlVersion,
             ActiveViewmodelPath = activeViewmodel,
+            Skybox = skybox,
             Warnings = warnings
         };
+    }
+
+    private static SkyboxDiagnostics DescribeSkybox(VrfRenderer renderer)
+    {
+        var entities = renderer.EntitySystem;
+        var reference = entities.ActiveSkyboxReference;
+        var target = reference?.SpawnData?.GetStringProperty("targetmapname");
+        var name = string.IsNullOrWhiteSpace(target) ? null : WorldLoader.GetSpawnGroupMapName(target);
+        var loaded = name != null && entities.SpawnGroupManager.Groups.Any(g =>
+            g.HasOwnScene && g.MapName.Equals(name, StringComparison.OrdinalIgnoreCase) && renderer.Scenes.Contains(g.Scene));
+        var camera = reference?.FindSkyCamera() != null;
+        var volume = SkyCameraVolume.FindActive(
+            entities.Entities.OfType<SkyCameraVolume>().ToArray(), renderer.Camera.Location) is { Target: not null };
+        // Mirror VRF CollectViews. A selected pass may be completely occluded at this pose.
+        var hasView = volume || (camera && reference?.SkyWorldGroup is { } group &&
+            renderer.Scenes.Any(s => s.WorldGroup == group));
+        return new SkyboxDiagnostics(name == null ? null : name + ".vmap_c", loaded, camera, volume,
+            renderer.Scenes.Count, renderer.Settings.ShowSkybox && hasView);
     }
 
     private void EnsureViewmodelNodes(ResolvedWeaponAppearance resolved, List<string> warnings)

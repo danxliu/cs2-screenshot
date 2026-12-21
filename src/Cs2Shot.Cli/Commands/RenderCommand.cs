@@ -170,6 +170,16 @@ public sealed class RenderSettings : CommandSettings
     [CommandOption("--no-fog")]
     public bool NoFog { get; init; }
 
+    [CommandOption("--no-sky")]
+    [Description("Disable the 3D sky pass for comparison shots.")]
+    public bool NoSky { get; init; }
+
+    [CommandOption("--no-post-process")]
+    public bool NoPostProcess { get; init; }
+
+    [CommandOption("--no-particles")]
+    public bool NoParticles { get; init; }
+
     [CommandOption("--sidecar")]
     [Description("Write JSON metadata sidecar next to the output image.")]
     public bool Sidecar { get; init; }
@@ -261,12 +271,16 @@ public sealed class RenderCommand : AsyncCommand<RenderSettings>
         {
             EnableShadows = !settings.NoShadows,
             EnableFog = !settings.NoFog,
+            EnableSkybox = !settings.NoSky,
+            EnablePostProcess = !settings.NoPostProcess,
+            EnableParticles = !settings.NoParticles,
             MsaaSamples = settings.Msaa
         };
 
         using var session = new HeadlessRenderSession(logger: settings.Verbose ? new StderrLogger() : null);
         session.EnsureMapLoaded(source);
         var frame = session.RenderFrame(snapshot, quality, layers, width, height);
+        if (settings.Verbose) Console.Error.WriteLine($"3D sky: {frame.Skybox}");
 
         SaveComposited(frame, snapshot, crosshair, layers, settings.Out, format, settings.Quality, settings.Sidecar);
 
@@ -321,6 +335,7 @@ public sealed class RenderCommand : AsyncCommand<RenderSettings>
             var meta = new
             {
                 map = snapshot.MapName,
+                skybox = frame.Skybox,
                 tick = snapshot.Tick,
                 player = snapshot.PlayerName,
                 camera = snapshot.Camera,
